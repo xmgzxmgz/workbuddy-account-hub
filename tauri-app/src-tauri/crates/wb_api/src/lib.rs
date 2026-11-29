@@ -507,11 +507,76 @@ pub fn save_manual_exe(path: &str) -> Result<(), String> {
 }
 
 /// 候选列表（顺序即优先级；调用方自行过滤 is_file）
+/// 解析 `5.12.1` 这类版本号成可比较的数值（段数不足 3 视为无效）
+fn semver_key(s: &str) -> Option<u64> {
+    let parts: Vec<u64> = s.trim().split('.').filter_map(|x| x.parse().ok()).collect();
+    if parts.len() < 3 { return None; }
+    Some(parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2])
+}
+
+/// 在安装根下找 `versions/<ver>/WorkBuddy-app.exe`（5.12+ 双层架构的真正主程序），
+/// 返回 (版本号字符串, 路径)，取版本最大者。
+fn versions_app_exe(root: &std::path::Path) -> Option<(String, std::path::PathBuf)> {
+    let rd = std::fs::read_dir(root.join("versions")).ok()?;
+    let mut best: Option<(u64, String, std::path::PathBuf)> = None;
+    for e in rd.flatten() {
+        if !e.path().is_dir() { continue; }
+        let name = e.file_name().to_string_lossy().to_string();
+        let exe = e.path().join("WorkBuddy-app.exe");
+        if !exe.is_file() { continue; }
+        let key = semver_key(&name).unwrap_or(0);
+        if best.as_ref().map(|(k, _, _)| key > *k).unwrap_or(true) {
+            best = Some((key, name, exe));
+        }
+    }
+    best.map(|(_, n, p)| (n, p))
+}
+
+/// 从任意候选 exe 反推安装根：`<root>ersions\<ver>\WorkBuddy-app.exe` → `<root>`；
+/// `<root>\WorkBuddy.exe` → `<root>`。
+fn install_root_of(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    let par = exe.parent()?;
+    let is_ver_dir = par.file_name()
+        .map(|n| semver_key(&n.to_string_lossy()).is_some()
+            || par.file_name().map(|f| f == "versions").unwrap_or(false))
+        .unwrap_or(false);
+    if is_ver_dir {
+        // 版本目录或 versions 目录：再上跳
+        if par.file_name().map(|n| n == "versions").unwrap_or(false) {
+            par.parent().map(|x| x.to_path_buf())
+        } else {
+            par.parent()?.parent().map(|x| x.to_path_buf())
+        }
+    } else {
+        Some(par.to_path_buf())
+    }
+}
+
 fn wb_exe_candidates() -> Vec<std::path::PathBuf> {
     let mut v: Vec<std::path::PathBuf> = Vec::new();
     let push = |p: Option<std::path::PathBuf>, v: &mut Vec<std::path::PathBuf>| {
         if let Some(p) = p { if !v.contains(&p) { v.push(p); } }
     };
+    // ⓿ 5.12+ 双层架构：优先直接用 versions/<ver>/WorkBuddy-app.exe（绕过 .NET 启动器）。
+    // 启动器会做完整性校验/激活门禁（失败即 rc=2 并弹 "cannot start safely"），
+    // 且不再透传旧劫持协议依赖的 stdout 握手（issue #8 实测）。
+    if cfg!(windows) {
+        let mut roots: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(r) = detect_running_exe().as_deref().and_then(install_root_of) { roots.push(r); }
+        if let Some(r) = detect_registry_exe().as_deref().and_then(install_root_of) { roots.push(r); }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            roots.push(std::path::Path::new(&local).join("Programs").join("WorkBuddy"));
+        }
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            roots.push(std::path::Path::new(&pf).join("WorkBuddy"));
+        }
+        for root in roots {
+            if let Some((_ver, exe)) = versions_app_exe(&root) {
+                push(Some(exe), &mut v);
+                break;
+            }
+        }
+    }
     // ①自动：正在运行的客户端
     push(detect_running_exe(), &mut v);
     // ②自动：注册表
@@ -560,6 +625,56 @@ pub fn wb_exe_diagnostics() -> Value {
         "manual": manual,
         "env": std::env::var("WORKBUDDY_EXE").ok(),
         "settings_file": hub_settings_file().map(|p| p.to_string_lossy().into_owned()),
+        "arch": client_arch(),
+    })
+}
+
+/// 客户端启动架构探测（v0.6.34，issue #8）：
+/// 5.12+ 由「.NET 启动器 WorkBuddy.exe + versions/<ver>/WorkBuddy-app.exe」双层组成。
+/// 启动器带完整性校验/激活门禁，且不再输出旧劫持协议的 stdout 握手 —— 必须先识别架构，
+/// 否则切换会表现为「劫持失败 + get_all 超时」，甚至触发官方 "cannot start safely" 弹窗。
+pub fn client_arch() -> Value {
+    if cfg!(windows) {
+        let cands = wb_exe_candidates();
+        let effective = cands.iter().find(|p| p.is_file()).cloned();
+        // 安装根：优先从实际命中的 exe 推，其次从任一候选推
+        let root = effective.as_deref().and_then(install_root_of)
+            .or_else(|| cands.first().and_then(|p| install_root_of(p)));
+        let ver_app = root.as_deref().and_then(versions_app_exe);
+        // 版本号：versions 目录名优先，其次 activation.record
+        let ver = ver_app.as_ref().map(|(v, _)| v.clone()).or_else(|| {
+            root.as_deref()
+                .and_then(|r| std::fs::read_to_string(r.join("activation.record")).ok())
+                .and_then(|t| {
+                    t.lines().find_map(|l| {
+                        let l = l.trim();
+                        l.strip_prefix("version=").map(|v| v.trim().to_string())
+                    })
+                })
+        });
+        let launcher = ver.as_deref().and_then(semver_key).map(|k| k >= 5_012_000).unwrap_or(false);
+        return json!({
+            "version": ver,
+            "launcher": launcher,
+            "app_exe": ver_app.map(|(_, p)| p.to_string_lossy().into_owned()),
+            "install_root": root.map(|p| p.to_string_lossy().into_owned()),
+            "effective_exe": effective.map(|p| p.to_string_lossy().into_owned()),
+            "legacy_hijack": !launcher,
+        });
+    }
+    // macOS：单体结构，Info.plist 即版本
+    let plist = "/Applications/WorkBuddy.app/Contents/Info.plist";
+    let ver = std::fs::read_to_string(plist).ok().and_then(|t| {
+        t.lines().position(|l| l.contains("CFBundleShortVersionString"))
+            .and_then(|i| t.lines().nth(i + 1))
+            .and_then(|l| l.split('>').nth(1).map(|x| x.split('<').next().unwrap_or("").trim().to_string()))
+    });
+    json!({
+        "version": ver,
+        "launcher": false,
+        "app_exe": null,
+        "install_root": "/Applications/WorkBuddy.app",
+        "legacy_hijack": true,
     })
 }
 

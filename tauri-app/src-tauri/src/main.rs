@@ -493,6 +493,13 @@ async fn checkin_all() -> Value {
 
 /// 通知 webhook：支持 Bark（GET {url}/{title}/{body}）与企业微信群机器人（POST JSON）。
 /// 只做「推一条文本」，不重试、不排队——失败由调用方提示，避免影响主流程。
+/// 客户端启动架构（issue #8）：5.12+ 是「启动器 + versions/<ver>/WorkBuddy-app.exe」双层，
+/// 前端据此提示兼容性风险。
+#[tauri::command]
+fn client_arch() -> Value {
+    api::client_arch()
+}
+
 /// 手动修复分组空间（issue #6）：官方 5.11.2 切账号后 spaces 不跟随 sessions 归并，
 /// 「选择分组」下拉会空。切换流程里已自动修，这里提供手动入口（换客户端版本后可重跑）。
 #[tauri::command]
@@ -1374,6 +1381,7 @@ pub fn run() {
             send_webhook,
             growth_tasks,
             repair_spaces_now,
+            client_arch,
             growth_task_claim,
             auto_refresh_sweep,
             copy_sessions,

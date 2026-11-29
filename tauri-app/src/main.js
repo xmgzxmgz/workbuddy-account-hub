@@ -242,6 +242,19 @@ async function loadProfileExtras() {
     const usg = await invoke('enterprise_usage').catch(() => null);
     const kv = $('kv-account'); if (!kv) return;
     let extra = '';
+    // issue #8：5.12+ 双层架构（启动器 + versions/<ver>/WorkBuddy-app.exe）
+    // —— 启动器带完整性校验、不再透传旧握手，切换必须先知道架构
+    const arch = await invoke('client_arch').catch(() => null);
+    if (arch && arch.version) {
+      const isLauncher = !!arch.launcher;
+      const canDirect = !!(arch.app_exe && arch.app_exe.length);
+      extra += `<div class="item"><span class="k">启动架构</span><span class="v">${isLauncher
+        ? (canDirect ? '5.12+ 双层（已定位 app.exe，切换走直启）' : '<span style="color:var(--amber)">5.12+ 双层（未找到 app.exe，切换已禁用）</span>')
+        : '单体（旧架构，劫持可用）'}</span></div>`;
+      if (isLauncher && !canDirect) {
+        NotifyCenter.push(`⚠ 检测到客户端 ${arch.version} 新架构但缺少 WorkBuddy-app.exe：切换功能已禁用，避免登录态损坏。请在 ⚙ 设置里手动指定该文件。`, 'err');
+      }
+    }
     if (inv && inv.ok && inv.invite_code) {
       extra += `<div class="item"><span class="k">邀请码</span><span class="v"><code>${escapeHtml(inv.invite_code)}</code> · 已邀 ${Number(inv.invited_count) || 0} 人
         <button class="mini" onclick="navigator.clipboard.writeText('${escapeHtml(inv.invite_code)}');toast('邀请码已复制','ok')">复制</button></span></div>`;

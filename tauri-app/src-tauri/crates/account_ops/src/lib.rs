@@ -998,6 +998,20 @@ fn latest_hist_auth(vault: &Path, uid: &str) -> Option<PathBuf> {
 /// ⚠️ 与旧设计相反：旧版"按 uid 隔离、绝不碰会话库"会导致切账号后看不到原对话；
 /// 现按用户需求主动搬迁会话归属，使"切账号会话跟着过去"成为现实。
 pub fn switch_account(vault: &Path, key: &str) -> Result<SwitchResult, String> {
+    // ===== 安全阀（v0.6.34，issue #8）=====
+    // 官方 5.12+ 改成「.NET 启动器 + versions/<ver>/WorkBuddy-app.exe」双层架构：
+    // 启动器带完整性校验/激活门禁，失败会弹 "cannot start safely"，且不再输出旧劫持协议
+    // 依赖的 stdout 握手。若既没有可直启的 app.exe、又只有启动器，切换会半失效
+    // （登录态已换但客户端拉不起来），必须拒绝而不是硬来。
+    let arch = wb_api::client_arch();
+    let is_launcher = arch.get("launcher").and_then(|x| x.as_bool()).unwrap_or(false);
+    let has_app_exe = arch.get("app_exe").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+    if is_launcher && !has_app_exe {
+        let ver = arch.get("version").and_then(|x| x.as_str()).unwrap_or("5.12+");
+        return Err(format!(
+            "检测到客户端 {ver} 的新启动架构，但未找到可直启的 WorkBuddy-app.exe，已拒绝切换以避免登录态损坏。             请确认客户端完整安装（<安装目录>\\versions\\<版本>\\WorkBuddy-app.exe 应存在），             或在设置里手动指定该文件路径后重试。"
+        ));
+    }
     // ⚠️ 账号键 ≠ uid：key 用于 vault 路径（企业版是 `<uid>@<eid>`），
     // 而 workbuddy.db / local_storage 里存的始终是纯 uid。
     // v0.6.24 曾把 key 直接写进 sessions.user_id，会让客户端按 uid 查不到、对话整体消失。
