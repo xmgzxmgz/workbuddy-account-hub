@@ -54,12 +54,21 @@ function runSmoke() {
 </script></body>`);
 writeFileSync(join(tmp, 'index.html'), html);
 
-const dom = execFileSync(CHROME, [
-  '--headless', '--disable-gpu', '--disable-sandbox', '--no-sandbox',
-  '--disable-dev-shm-usage', '--no-zygote',
-  '--virtual-time-budget=15000', '--timeout=20000',
-  '--dump-dom', `file://${join(tmp, 'index.html')}`,
-], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+// CI 的 chromium 可能是 snap 版：file:// 受 sandbox 隔离静默不执行脚本。
+// 走 http:// 最稳（python3 任何环境都有）。
+const { spawn } = await import('node:child_process');
+const srv = spawn('python3', ['-m', 'http.server', '19877', '--bind', '127.0.0.1'],
+  { cwd: tmp, stdio: 'ignore' });
+await new Promise(r => setTimeout(r, 1200));
+let dom;
+try {
+  dom = execFileSync(CHROME, [
+    '--headless', '--disable-gpu', '--disable-sandbox', '--no-sandbox',
+    '--disable-dev-shm-usage', '--no-zygote',
+    '--virtual-time-budget=15000', '--timeout=20000',
+    '--dump-dom', 'http://127.0.0.1:19877/index.html',
+  ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+} finally { srv.kill(); }
 
 const m = dom.match(/<pre id="smoke-out">([\s\S]*?)<\/pre>/);
 if (!m) { console.error('FAIL: 冒烟脚本未执行（smoke-out 未生成）'); rmSync(tmp, { recursive: true, force: true }); process.exit(1); }
