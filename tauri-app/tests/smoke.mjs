@@ -20,19 +20,20 @@ let html = readFileSync(join(root, 'src', 'index.html'), 'utf8');
 const js = readFileSync(join(root, 'src', 'main.js'), 'utf8');
 html = html.replace(/<script[^>]*src="main\.js"[^>]*><\/script>/, `<script>\n${js}\n</script>`);
 html = html.replace('</body>', `<script>
-// 兜底：load 可能被资源（Tauri invoke 不存在等）阻塞，用 DOMContentLoaded + 轮询双保险
-if (document.readyState === 'complete') setTimeout(runSmoke, 400);
-else window.addEventListener('load', () => setTimeout(runSmoke, 400));
-setTimeout(runSmoke, 3000);   // 就算 load 不来也强制跑一次（runSmoke 幂等需防重复）
-let __smokeDone = false;
+// 同步立即执行：脚本位于 body 末尾，DOM 已就绪，不依赖 load/timeout（CI 虚拟时间下最稳）
+var __smokeDone = false;
+try { runSmoke(); } catch (e) {
+  const pre = document.createElement('pre');
+  pre.id = 'smoke-out';
+  pre.textContent = 'THREW: ' + (e && e.message);
+  document.body.appendChild(pre);
+}
 function runSmoke() {
   if (__smokeDone || document.getElementById('smoke-out')) return;
   __smokeDone = true;
   const out = [];
-  // 1) 函数存在性
   const missing = (window.__smoke?.fns || []).filter(n => !(window.__smoke.has(n)));
   out.push('FNS_MISSING=' + missing.join(','));
-  // 2) 逐 tab 可见面板数
   const vis = {};
   for (const tab of (window.__smoke?.tabs || [])) {
     showTab(tab);
@@ -49,7 +50,6 @@ function runSmoke() {
   pre.id = 'smoke-out';
   pre.textContent = out.join('\\n');
   document.body.appendChild(pre);
-  document.title = 'SMOKE_DONE';
 }
 </script></body>`);
 writeFileSync(join(tmp, 'index.html'), html);
@@ -64,6 +64,7 @@ const dom = execFileSync(CHROME, [
 const m = dom.match(/<pre id="smoke-out">([\s\S]*?)<\/pre>/);
 if (!m) { console.error('FAIL: 冒烟脚本未执行（smoke-out 未生成）'); rmSync(tmp, { recursive: true, force: true }); process.exit(1); }
 const out = m[1];
+if (process.env.SMOKE_DEBUG) console.log('RAW:', out);
 let fail = 0;
 
 const fmiss = out.match(/FNS_MISSING=([^\n]*)/);
