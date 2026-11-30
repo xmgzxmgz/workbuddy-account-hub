@@ -429,10 +429,41 @@ fn restore_personal_slot(vault: &Path, uid: &str, ent_dir: &Path) {
     }
 }
 
+/// 全 vault 总量清理（v0.7.2）：总备份体积 > 300MB 时跨账号从最旧删。
+/// 真实数据：9 账号共 589MB，单账号上限永不触发——总量才是实际约束。
+fn cleanup_vault_total(vault: &Path) -> usize {
+    const VAULT_MAX_BYTES: u64 = 300 * 1024 * 1024;
+    let Ok(rd) = std::fs::read_dir(vault) else { return 0 };
+    // 收集所有 (ts, size, path)，ts 取目录名（毫秒时间戳）
+    let mut all: Vec<(u64, u64, std::path::PathBuf)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_dir() { continue; }
+        let hist = p.join("history");
+        let Ok(hrd) = std::fs::read_dir(&hist) else { continue };
+        for d in hrd.flatten() {
+            let n = d.file_name().to_str().unwrap_or("").to_string();
+            let Ok(ts) = n.parse::<u64>() else { continue };
+            all.push((ts, dir_size(&d.path()), d.path()));
+        }
+    }
+    let total: u64 = all.iter().map(|(_, s, _)| s).sum();
+    if total <= VAULT_MAX_BYTES { return 0; }
+    all.sort_by_key(|(ts, _, _)| *ts);
+    let mut cur = total;
+    let mut removed = 0usize;
+    for (_, sz, dir) in &all {
+        if cur <= VAULT_MAX_BYTES { break; }
+        if std::fs::remove_dir_all(dir).is_ok() { cur -= sz; removed += 1; }
+    }
+    removed
+}
+
 /// vault 保洁：每个账号键的 history 只保留最近 `KEEP` 份，回收站超 30 天的清掉。
 /// 之前没有任何上限——每次切换/保存都追加，`list_backups` 会越来越慢、磁盘缓慢膨胀。
 /// 在 `list_accounts` 里顺带触发，幂等、失败静默（清理失败不影响功能）。
 pub fn cleanup_vault(vault: &Path) {
+    cleanup_vault_total(vault);   // v0.7.2：先做全局总量清理
     const KEEP: usize = 20;
     const TRASH_MAX_AGE_MS: u128 = 30 * 24 * 3600 * 1000;
     let Ok(rd) = std::fs::read_dir(vault) else { return; };
@@ -815,6 +846,8 @@ fn archive_snapshot(vault: &Path, uid: &str) -> Result<(usize, bool), String> {
 
 /// 按体积限制清理 history（v0.6.38）：超 120MB 时从最旧开始删。
 /// 实测每份快照 10~25MB（含 workbuddy.db 会话库），只限份数对高频切换账号不够。
+/// v0.7.2 补充：真实数据显示单账号 96MB < 120MB 永不触发，而全 vault 已 589MB——
+/// 加 `cleanup_vault_total`（全局 300MB，跨账号从最旧删）兜总量。
 fn cleanup_history_by_size(hist: &Path) -> usize {
     const HISTORY_MAX_BYTES: u64 = 120 * 1024 * 1024;
     let Ok(rd) = std::fs::read_dir(hist) else { return 0 };

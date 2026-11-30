@@ -691,7 +691,10 @@ function renderQuotaAll(results, opts) {
   if (opts.full !== false) {
     lastQuotaAllResults = results;
     // v0.6.38：批量额度成功也喂趋势记录（此前只有单账号 get_quota 记，批量路径数据更全）
+    // v0.7.2：企业账号（key 含 @）官方三接口 grandRemain 恒 0（真实数据：12 个 0 点死线），
+    // 跳过——企业账号趋势由 loadProfileExtras 的 enterprise_usage.credit 喂。
     for (const r of results) {
+      if (r.key && r.key.includes('@')) continue;
       const q = (r.parsed && Array.isArray(r.parsed.packages)) ? adaptParsed(r.parsed) : parseQuota(r.body);
       if (q && q.grandRemain != null && r.uid) recordTrend(r.uid, q.grandRemain);
     }

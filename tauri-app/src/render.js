@@ -11,16 +11,53 @@ const NotifyCenter = {
     this.updateBadge();
   },
   push(msg, type) {
+    // v0.7.2：type 强制化——真实数据里 44% 通知无 type（图标全问号）。
+    // 缺省按内容推断：含 ✗/失败/失效/错误 → err；✓/成功 → ok；其余 info。
+    msg = String(msg);
+    if (!type) {
+      if (/✗|失败|失效|错误|拒绝|损坏|警告|⚠/.test(msg)) type = 'err';
+      else if (/✓|成功|完成|已恢复|已修复/.test(msg)) type = 'ok';
+      else type = 'info';
+    }
     const arr = this.list();
-    arr.unshift({ t: Date.now(), msg: String(msg), type: type || '' });
+    arr.unshift({ t: Date.now(), msg, type });
     this.save(arr);
     this.render();
+    if (type === 'err') this.pinIssue(msg);
+  },
+  // ---- 待处理清单（v0.7.2）：错误通知不再一闪而过，钉住直到用户处理 ----
+  issuesKey: 'acc_hub_issues_v1',
+  issues() { try { return JSON.parse(localStorage.getItem(this.issuesKey)) || []; } catch { return []; } },
+  saveIssues(a) { try { localStorage.setItem(this.issuesKey, JSON.stringify(a.slice(0, 50))); } catch {} this.renderIssues(); },
+  // 以消息里的账号指纹（uid 前 8 位或昵称）做去重键
+  pinIssue(msg) {
+    const m = String(msg).match(/([0-9a-f]{8}-[0-9a-f]{4}|[0-9a-f]{8})/) || String(msg).match(/([一-龥·]{2,6}):/);
+    const key = m ? m[1] : String(msg).slice(0, 40);
+    const arr = this.issues().filter(x => x.key !== key);
+    arr.unshift({ t: Date.now(), key, msg: String(msg).slice(0, 160), resolved: false });
+    this.saveIssues(arr);
+  },
+  resolveIssue(key) {
+    this.saveIssues(this.issues().map(x => x.key === key ? { ...x, resolved: true } : x));
+    this.renderIssues();
+  },
+  renderIssues() {
+    const box = $('issues-list'); if (!box) return;
+    const arr = this.issues().filter(x => !x.resolved);
+    if (!arr.length) { box.innerHTML = '<div class="empty">✓ 无待处理问题</div>'; return; }
+    box.innerHTML = '<div class="empty" style="color:var(--amber)">⚠ ' + arr.length + ' 个待处理</div>' +
+      arr.map(x => `<div style="display:flex;gap:6px;align-items:center;font-size:11px;padding:4px 6px;border-bottom:1px solid var(--line);">
+        <span style="flex:1;color:var(--red)">✗ ${escapeHtml(x.msg.slice(0, 80))}</span>
+        <button class="mini" onclick="NotifyCenter.resolveIssue('${x.key.replace(/'/g, '')}')">已处理</button>
+      </div>`).join('');
+    this.updateBadge();
   },
   clear() {
     this.save([]);
     this.render();
   },
   updateBadge() {
+    this.renderIssues();   // v0.7.2：badge 更新时顺带刷清单（低频操作不增加负担）
     const n = this.list().length;
     const b = $('notify-badge');
     if (b) { b.textContent = n > 99 ? '99+' : String(n); b.style.display = n ? 'flex' : 'none'; }
@@ -184,6 +221,9 @@ async function loadProfileExtras() {
       const d = usg && usg.body && usg.body.data;
       if (d && d.credit != null) {
         extra += `<div class="item" data-extra="1"><span class="k">企业信用</span><span class="v">剩余 ${Number(d.credit).toFixed(1)} · 已用 ${Number(d.used || 0).toFixed(1)}</span></div>`;
+        // v0.7.2：企业账号趋势喂 credit（官方三接口 grandRemain 恒 0，喂它画出来是 0 点死线）
+        const uid = (window.__login || {}).uid;
+        if (uid) recordTrend(uid, d.credit);
       }
     }
     // 幂等重绘：先删自己加过的行再追加。
