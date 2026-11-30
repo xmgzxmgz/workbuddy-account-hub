@@ -484,6 +484,16 @@ pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
     migrate_legacy_snapshots(vault);
     // 顺带保洁（幂等）：history 只留最近 20 份、回收站清 30 天前的
     cleanup_vault(vault);
+    // spaces Watcher（v0.6.36，issue #6）：官方客户端自己切换（不经 Hub）时 spaces
+    // 不跟随 sessions 归并——每次 Hub 启动检测归属不一致就静默修一次（幂等、只碰活行）。
+    if let Some(uid) = current_uid() {
+        if let Some(db) = workbuddy_db_path() {
+            // 只在归属确实不一致时才写库（避免每次启动都开事务）
+            if let Ok(needs) = spaces_need_repair(&db, &uid) {
+                if needs { let _ = repair_spaces(&db, &uid); }
+            }
+        }
+    }
     let cur_key = current_account_key();
     let mut order: Vec<String> = Vec::new();                 // 账号键
     let mut seen = std::collections::HashSet::new();
@@ -998,6 +1008,13 @@ fn latest_hist_auth(vault: &Path, uid: &str) -> Option<PathBuf> {
 /// ⚠️ 与旧设计相反：旧版"按 uid 隔离、绝不碰会话库"会导致切账号后看不到原对话；
 /// 现按用户需求主动搬迁会话归属，使"切账号会话跟着过去"成为现实。
 pub fn switch_account(vault: &Path, key: &str) -> Result<SwitchResult, String> {
+    switch_account_opts(vault, key, false)
+}
+
+/// `allow_unverified_write`：5.12+ 双层架构下 auth.info 的**写回**路径尚未经过端到端
+/// 验证（反馈者只实测了读 + 切换启动）。前端在切换前弹确认框，用户明确接受后传 true
+/// 放行；未确认时直接拒绝——不静默硬来（v0.6.36 安全阀第二层，issue #8）。
+pub fn switch_account_opts(vault: &Path, key: &str, allow_unverified_write: bool) -> Result<SwitchResult, String> {
     // ===== 安全阀（v0.6.34，issue #8）=====
     // 官方 5.12+ 改成「.NET 启动器 + versions/<ver>/WorkBuddy-app.exe」双层架构：
     // 启动器带完整性校验/激活门禁，失败会弹 "cannot start safely"，且不再输出旧劫持协议
@@ -1010,6 +1027,14 @@ pub fn switch_account(vault: &Path, key: &str) -> Result<SwitchResult, String> {
         let ver = arch.get("version").and_then(|x| x.as_str()).unwrap_or("5.12+");
         return Err(format!(
             "检测到客户端 {ver} 的新启动架构，但未找到可直启的 WorkBuddy-app.exe，已拒绝切换以避免登录态损坏。             请确认客户端完整安装（<安装目录>\\versions\\<版本>\\WorkBuddy-app.exe 应存在），             或在设置里手动指定该文件路径后重试。"
+        ));
+    }
+    // ===== 安全阀第二层（v0.6.36）：写回路径未验证 =====
+    if is_launcher && !allow_unverified_write {
+        let ver = arch.get("version").and_then(|x| x.as_str()).unwrap_or("5.12+");
+        // 前端识别 UNVERIFIED_WRITE: 前缀后弹确认框，用户接受则带 allow=true 重试
+        return Err(format!(
+            "UNVERIFIED_WRITE:{ver}|客户端 {ver} 的新架构下，登录态写回路径尚未经过端到端验证。Hub 已自动备份当前登录态，但写回失败时该账号可能需要在客户端重新登录。是否继续？"
         ));
     }
     // ⚠️ 账号键 ≠ uid：key 用于 vault 路径（企业版是 `<uid>@<eid>`），
@@ -1536,6 +1561,23 @@ pub fn restore_account(vault: &Path, uid: &str) -> Result<Value, String> {
         restored = true;
     }
     Ok(json!({ "uid": uid, "restored": restored }))
+}
+
+/// 检测 spaces 归属是否与当前登录 uid 一致（表不存在 → false，即无需修复）
+fn spaces_need_repair(db: &Path, uid: &str) -> Result<bool, String> {
+    let conn = Connection::open(db).map_err(|e| format!("打开 workbuddy.db 失败: {e}"))?;
+    let has: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='spaces'", [], |r| r.get(0))
+        .unwrap_or(0);
+    if has == 0 { return Ok(false); }
+    let mismatched: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM spaces WHERE deleted_at = -1 AND user_id != ?1",
+            [uid],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("查询 spaces 失败: {e}"))?;
+    Ok(mismatched > 0)
 }
 
 /// 修复「分组空间」归属（issue #6）：官方 5.11.2 切换账号时只把 `sessions.user_id`

@@ -1319,8 +1319,8 @@ fn backup_all() -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn switch_account(uid: String) -> Result<Value, String> {
-    let r = ops::switch_account(&ops::vault_dir(), &uid)?;
+fn switch_account(uid: String, allow_unverified_write: Option<bool>) -> Result<Value, String> {
+    let r = ops::switch_account_opts(&ops::vault_dir(), &uid, allow_unverified_write.unwrap_or(false))?;
     Ok(serde_json::to_value(r).unwrap_or(Value::Null))
 }
 

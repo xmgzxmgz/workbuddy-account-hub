@@ -238,8 +238,11 @@ function renderSidebar(j) {
 // ===== v0.6.28 调研同类项目引入：账户档案增强（邀请码 + 企业信用额度）=====
 async function loadProfileExtras() {
   try {
-    const inv = await invoke('get_invite').catch(() => null);
-    const usg = await invoke('enterprise_usage').catch(() => null);
+    // v0.6.36：三个独立接口并行拉（此前串行 await，慢机器上档案附加行要等三次网络往返）
+    const [inv, usg] = await Promise.all([
+      invoke('get_invite').catch(() => null),
+      invoke('enterprise_usage').catch(() => null),
+    ]);
     const kv = $('kv-account'); if (!kv) return;
     let extra = '';
     // issue #8：5.12+ 双层架构（启动器 + versions/<ver>/WorkBuddy-app.exe）
@@ -684,7 +687,20 @@ async function switchTo(uid) {
     switchingUid = uid;
     try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e) {}
     toast('正在切换 ' + shortUid(uid) + '…');
-    const r = await invoke('switch_account', { uid });
+    let r;
+    try {
+      r = await invoke('switch_account', { uid, allowUnverifiedWrite: false });
+    } catch (e) {
+      const msg = String(e);
+      // 5.12+ 双层架构：auth.info 写回路径未经验证 → 弹确认框，用户接受才带 allow 重试
+      if (msg.startsWith('UNVERIFIED_WRITE:')) {
+        const ver = msg.split(':')[1].split('|')[0];
+        const detail = msg.split('|').slice(1).join('|');
+        const ok = await confirmModal(detail, `5.12+ 写回未验证（${ver}）——确认切换？`, '仍要切换');
+        if (!ok) { switchingUid = null; try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e2) {} return; }
+        r = await invoke('switch_account', { uid, allowUnverifiedWrite: true });
+      } else { throw e; }
+    }
     if (r) {
       toast('已切换到 ' + shortUid(r.uid) + ' ✅ WorkBuddy 正在重启生效…', 'ok');
       // 重启由后端 switch_account 同步完成（Rust 直接 launch_workbuddy），无需前端定时器，
