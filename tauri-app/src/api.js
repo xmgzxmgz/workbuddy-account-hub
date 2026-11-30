@@ -2,7 +2,7 @@
 // ===== 宠物旅行（buddy travel） =====
 let buddyLocations = [];       // 可选地点列表 [{location_id,name,hour,reward,desc}]
 let buddyLog = [];             // 本次会话操作日志 [{t,msg,cls}]
-let buddyTimer = null;         // 自动轮询定时器
+let buddyTimer = null;         // 宠物轮询句柄（v0.7.3 改递归 setTimeout 支持退避）
 
 function buddyLogAdd(msg, cls) {
   buddyLog.unshift({ t: new Date(), msg, cls: cls || 'info' });
@@ -227,6 +227,10 @@ const PF_STYLE = {
   no_login: { color: 'var(--muted)', text: '无登录态' },
 };
 function pfRender(rows) {
+  // v0.7.2 锐评修复：预检结果缓存为侧栏健康点数据源（ok=绿 / expiring=黄 / revoked·expired=红）
+  window.__pfMap = window.__pfMap || {};
+  (rows || []).forEach(r => { if (r.key || r.uid) window.__pfMap[(r.key || r.uid).split('@')[0]] = r.state; });
+  try { renderAccountHealthDots(); } catch (e) {}
   const tb = $('pf-tbody');
   if (!tb) return;
   if (!rows || !rows.length) {
@@ -366,20 +370,32 @@ async function testWebhook() {
 }
 
 let arTimer = null;
+// v0.7.3：守护移到 Rust 后台线程（JS setInterval 在 WebView 最小化时会被节流，是假守护）。
+// 前端开关只写 tools.json（Rust 线程每 30 分钟读它决定是否扫描）+ 立即跑一次给反馈。
 function toggleAutoRefresh() {
   const c = toolsCfg();
-  const on = !c.autoRefresh;
-  saveToolsCfg({ autoRefresh: on });
-  if (arTimer) { clearInterval(arTimer); arTimer = null; }
+  const on = !c.autoRenew;
+  saveToolsCfg({ autoRenew: on });
+  syncToolsJson();   // 写 vault/tools.json 给 Rust 守护线程读
   if (on) {
-    arTimer = setInterval(() => { runAutoRefresh(true); }, 30 * 60 * 1000);  // 30 分钟
-    NotifyCenter.push('自动续期守护已开启：每 30 分钟扫描一次，仅续期 7 天内过期且非当前登录的账号', 'ok');
+    NotifyCenter.push('自动续期守护已开启（后台线程，Hub 关窗不中断）：每 30 分钟扫描，仅续期 7 天内过期且非当前登录的账号', 'ok');
+    runAutoRefresh(true);   // 立即扫一次给即时反馈
   } else {
-    NotifyCenter.push('自动续期守护已关闭', '');
+    NotifyCenter.push('自动续期守护已关闭', 'info');
   }
   renderToolsPanel();
   renderMigrateBtn();
 }
+
+// 把前端 tools 配置同步到 vault/tools.json（Rust 侧读取的唯一通道）
+async function syncToolsJson() {
+  try {
+    await invoke('write_tools_json', { cfg: JSON.stringify(toolsCfg()) });
+  } catch (e) { /* 旧版本后端无此命令，忽略 */ }
+}
+// 启动时同步一次（保证 Rust 侧拿到最新开关状态）
+if (typeof bootLog === 'function') bootLog('启动：tools.json 同步已排程');
+setTimeout(() => { try { syncToolsJson(); } catch (e) {} }, 2500);
 
 async function runAutoRefresh(silent) {
   const r = await invoke('auto_refresh_sweep', { days: 7 }).catch(e => ({ ok: false, error: String(e) }));
@@ -1139,29 +1155,38 @@ async function petDrawFor(uid) {
   setTimeout(loadPetEnergyAll, 800);   // 刷新能量（消耗后已变化）
 }
 
-// 自动轮询：旅行中每 20s 同步状态，到达后自动领取
+// 自动轮询（v0.7.3 退避改造）：旅行中 20s，空闲/未知 5 分钟。
+// 此前固定 20s——宠物不旅行也照打，8 小时 = 1440 次无意义请求。
+let buddyPollInterval = 20000;
 function startBuddyPoll() {
-  if (buddyTimer) clearInterval(buddyTimer);
-  buddyTimer = setInterval(async () => {
+  if (buddyTimer) { clearTimeout(buddyTimer); clearInterval(buddyTimer); }
+  const tick = async () => {
     try {
       const r = await invoke('buddy_status');
-      if (r && r.error) return;
+      if (r && r.error) { scheduleNext(5 * 60 * 1000); return; }
       if (r && r.status === 200) {
         const b = parseBody(r.body);
         const d = buddyData(b);
         if (d && d.state === 'arrived') {
           buddyLogAdd('检测到宠物已到达，自动领取奖励…', 'ok');
           await buddyClaim();
-        } else if (d && d.arrive_at) {
-          const at = d.arrive_at < 1e12 ? d.arrive_at * 1000 : d.arrive_at;
-          if (at <= Date.now() && d.state === 'traveling') {
-            buddyLogAdd('旅程时间到，刷新状态…', 'info');
-            loadBuddy();
-          }
+          scheduleNext(20000);
+        } else if (d && d.state === 'traveling') {
+          scheduleNext(20000);   // 旅行中：20s 密切跟踪
+        } else {
+          scheduleNext(5 * 60 * 1000);   // 空闲/未知：5 分钟
         }
+      } else {
+        scheduleNext(5 * 60 * 1000);
       }
-    } catch (e) { /* 静默，避免频繁打扰 */ }
-  }, 20000);
+    } catch (e) { scheduleNext(5 * 60 * 1000); }
+  };
+  const scheduleNext = (ms) => {
+    buddyPollInterval = ms;
+    buddyTimer = setTimeout(() => { tick(); }, ms);
+  };
+  buddyTimer = null;
+  tick();
 }
 
 // ===== 设置面板（v0.6.13）：WorkBuddy.exe 自动检测 / 手选兜底 =====

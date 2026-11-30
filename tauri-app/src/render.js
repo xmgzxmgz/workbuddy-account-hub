@@ -645,8 +645,13 @@ function showAccountList(accs, cur) {
       : acctUidMask(a.uid);
     div.dataset.uid = k;
     div.title = k;
+    // v0.7.2 锐评修复：健康点——预检过的账号显示绿/黄/灰状态（数据源 window.__pfMap）
+    const pfState = (window.__pfMap || {})[(a.key || a.uid).split('@')[0]];
+    const healthDot = pfState
+      ? `<span class="hdot h-${pfState}" title="登录态：${{ok:'正常',expiring:'将过期',revoked:'已吊销',expired:'已过期',error:'未知'}[pfState] || pfState}"></span>`
+      : '';
     div.innerHTML = `
-      <div class="dot">${initial}</div>
+      <div class="dot">${initial}${healthDot}</div>
       <div class="info"><div class="n"${tagTip}>${starMark}${escapeHtml(a.nickname ? acctLabel(a) : '(无昵称)')}${formBadge}</div><div class="s">${subTxt}</div></div>
       ${badge}
       <div class="acc-actions">${moreBtn}</div>`;
@@ -908,7 +913,7 @@ function guessTab(text) {
 }
 // tab 懒加载（v0.6.31）：这三个 tab 的数据原本只在点按钮时才拉，
 // 用户切过去看到的是空表，误以为"没数据/坏了"。改成首次进入自动加载。
-const __tabLoaded = {};
+const __tabLoaded = {};   // tab → { t: 上次加载时间 }（v0.7.3 加 5min TTL）
 const TAB_LOADERS = {
   quota: () => loadQuotaAll(),
   health: () => loadPreflight(),
@@ -940,8 +945,13 @@ function showTab(tab) {
     b.classList.toggle('active', b.dataset.tab === tab));
   window.scrollTo(0, 0);
   // 首次进入该 tab → 自动拉一次数据（延后 60ms 让显隐先完成，避免在隐藏容器里渲染）
-  if (!__tabLoaded[tab]) {
-    __tabLoaded[tab] = 1;
+  // v0.7.3：加 5 分钟 TTL——此前 __tabLoaded 会话级永久缓存，切回去永远旧数据。
+  // TTL 过期或首次进入都自动重拉；数据新鲜期切 tab 不重复请求。
+  const now = Date.now();
+  const st = __tabLoaded[tab];
+  const stale = !st || (now - st.t) > 5 * 60 * 1000;
+  if (stale) {
+    __tabLoaded[tab] = { t: now };
     const fn = TAB_LOADERS[tab];
     if (fn) setTimeout(() => { try { fn(); } catch (e) { console.warn('tab load', tab, e); } }, 60);
   }

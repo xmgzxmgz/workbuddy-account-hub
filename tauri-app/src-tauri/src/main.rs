@@ -540,8 +540,19 @@ fn send_webhook(kind: String, url: String, title: String, body: String) -> Value
     api::send_webhook(&kind, &url, &title, &body)
 }
 
+/// v0.7.3：前端把 tools 配置写到 vault/tools.json，供续期守护线程读取。
+#[tauri::command]
+fn write_tools_json(cfg: String) -> Value {
+    let p = ops::vault_dir().join("tools.json");
+    match std::fs::write(&p, cfg.as_bytes()) {
+        Ok(_) => json!({ "ok": true, "path": p.to_string_lossy() }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
 /// 自动续期守护：扫描所有账号快照，把「即将过期 / 已吊销」且非当前登录的账号自动续期。
-/// 返回逐账号结果。由前端定时（默认关闭，需在设置里开启）调用。
+/// 返回逐账号结果。v0.7.3：支持 Rust 侧后台线程定时调用（守护开关打开时），
+/// 不再依赖前端 setInterval——WebView 最小化/休眠时 JS 定时器会被节流，Rust 线程不会。
 #[tauri::command]
 fn auto_refresh_sweep(days: Option<i64>) -> Value {
     let days = days.unwrap_or(7);
@@ -1384,6 +1395,7 @@ pub fn run() {
             client_arch,
             growth_task_claim,
             auto_refresh_sweep,
+            write_tools_json,
             copy_sessions,
             start_gateway,
             stop_gateway,
@@ -1424,8 +1436,39 @@ pub fn run() {
             usage_summary,
             export_conversation_history,
         ])
+        .setup(|app| {
+            spawn_renew_guard(app.handle().clone());
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running WorkBuddy Account Hub");
+}
+
+/// v0.7.3：续期守护的后台线程。读 tools 配置（autoRenew=true 时启动），
+/// 每 30 分钟扫一次。放在 Rust 侧：WebView 关闭/最小化不影响。
+fn spawn_renew_guard(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        // 初始等 2 分钟再首轮（避开启动高峰）
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        loop {
+            let cfg_path = ops::vault_dir().join("tools.json");
+            let enabled = std::fs::read_to_string(&cfg_path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.get("autoRenew").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
+            if enabled {
+                let r = auto_refresh_sweep(Some(7));
+                let refreshed = r.get("refreshed").and_then(|x| x.as_u64()).unwrap_or(0);
+                let failed = r.get("failed").and_then(|x| x.as_u64()).unwrap_or(0);
+                if refreshed > 0 || failed > 0 {
+                    use tauri::Emitter;
+                    let _ = app.emit("renew-guard-result", &r);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+        }
+    });
 }
 
 fn main() {

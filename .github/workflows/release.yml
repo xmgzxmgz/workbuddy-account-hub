@@ -51,7 +51,7 @@ jobs:
           projectPath: "tauri-app"
           args: "--bundles dmg,app"
           tagName: ${{ github.ref_name }}
-          releaseName: "WorkBuddy Account Hub v__VERSION__"
+          releaseName: "WorkBuddy Account Hub ${{ github.ref_name }}"
           releaseDraft: false
           prerelease: false
 
@@ -88,7 +88,7 @@ jobs:
           projectPath: "tauri-app"
           args: "--bundles nsis"
           tagName: ${{ github.ref_name }}
-          releaseName: "WorkBuddy Account Hub v__VERSION__"
+          releaseName: "WorkBuddy Account Hub ${{ github.ref_name }}"
           releaseDraft: false
           prerelease: false
 
