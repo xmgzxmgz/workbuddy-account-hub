@@ -1605,7 +1605,10 @@ pub fn jwt_info() -> Value {
     };
     let pl = match jwt_payload(&login.token) {
         Some(p) => p,
-        None => return json!({ "error": "JWT 解析失败" }),
+        // 5.12+（issue #8 反馈②）：AT 可能拿不到可解析的 JWT（fallback token），
+        // 但 auth.expiresAt / refreshExpiresAt 是登录态文件 auth 顶层的**明文** epoch-ms，
+        // 不在 $wbEncrypted 信封里 —— 用它兜底，否则「登录态有效期」只会显示解析失败。
+        None => return jwt_fallback_from_auth_file(),
     };
     let exp = pl.get("exp").and_then(|x| x.as_u64());
     let iat = pl.get("iat").and_then(|x| x.as_u64());
@@ -1629,6 +1632,39 @@ pub fn jwt_info() -> Value {
         "remaining_days": days,
         "token_chars": login.token.len(),
         "token_type": pl.get("typ").cloned().unwrap_or(Value::Null),
+    })
+}
+
+/// JWT 解析失败时的有效期兜底（v0.6.35，issue #8 反馈②）：
+/// 5.12+ 的 auth.info 在 `auth` 顶层带明文 `expiresAt` / `refreshExpiresAt`（epoch-ms）。
+fn jwt_fallback_from_auth_file() -> Value {
+    let Some(af) = load_auth_file() else {
+        return json!({ "error": "JWT 解析失败，且未找到登录态文件" });
+    };
+    let auth = af.get("auth").cloned().unwrap_or(Value::Null);
+    let exp = auth.get("expiresAt").and_then(|x| x.as_i64());
+    let rfx = auth.get("refreshExpiresAt").and_then(|x| x.as_i64());
+    if exp.is_none() && rfx.is_none() {
+        return json!({ "error": "JWT 解析失败，且登录态文件中没有明文有效期键（expiresAt）" });
+    }
+    let now = chrono_now_ms() as u64;
+    let days = |e: i64| (((e as u64).saturating_sub(now)) as f64 / 86_400_000.0).ceil().max(0.0) as i64;
+    json!({
+        "fallback": "auth.expiresAt",
+        "issuer": Value::Null,
+        "subject": auth.get("uid").cloned().unwrap_or(Value::Null),
+        "audience": Value::Null,
+        "azp": Value::Null,
+        "scope": Value::Null,
+        "email_verified": Value::Null,
+        "preferred_username": Value::Null,
+        "issued_at": auth.get("lastRefreshTime").and_then(|x| x.as_i64()).map(|t| iso((t / 1000) as u64)),
+        "auth_at": Value::Null,
+        "expires_at": exp.map(|t| iso((t / 1000) as u64)),
+        "remaining_days": exp.map(days),
+        "refresh_remaining_days": rfx.map(days),
+        "token_chars": 0,
+        "token_type": json!("fallback(plaintext)"),
     })
 }
 

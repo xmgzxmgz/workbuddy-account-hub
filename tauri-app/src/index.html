@@ -111,6 +111,10 @@
     .tab-btn{padding:6px 14px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font-size:12px;cursor:pointer;transition:.15s;font-weight:500;}
     .tab-btn:hover{color:var(--fg);border-color:var(--line-strong);}
     .tab-btn.active{background:var(--accent-grad);color:#fff;border-color:transparent;font-weight:600;box-shadow:0 2px 10px rgba(109,92,255,.35);}
+    /* v0.6.35 issue #8 反馈③：WebView2 原生 <select>/<option> 不吃页面暗色 CSS，
+       白底浅字几乎不可读。color-scheme 让原生控件按暗色渲染。 */
+    :root{color-scheme:dark;}
+    select,select option{color-scheme:dark;background:#1a1d26;color:var(--fg);}
     /* v0.6.27 B 方案：低频区块标题可折叠、默认收起（用户反馈"太多太杂"）。
        只改视觉层级，不动任何渲染逻辑——面板内容按需照常填充。 */
     .section-title.foldable{cursor:pointer;user-select:none;}

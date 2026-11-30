@@ -248,28 +248,31 @@ async function loadProfileExtras() {
     if (arch && arch.version) {
       const isLauncher = !!arch.launcher;
       const canDirect = !!(arch.app_exe && arch.app_exe.length);
-      extra += `<div class="item"><span class="k">启动架构</span><span class="v">${isLauncher
+      extra += `<div class="item" data-extra="1"><span class="k">启动架构</span><span class="v">${isLauncher
         ? (canDirect ? '5.12+ 双层（已定位 app.exe，切换走直启）' : '<span style="color:var(--amber)">5.12+ 双层（未找到 app.exe，切换已禁用）</span>')
         : '单体（旧架构，劫持可用）'}</span></div>`;
-      if (isLauncher && !canDirect) {
+      // 通知只推一次（renderAccount 每次重绘都会触发本函数，不能每次都弹）
+      if (isLauncher && !canDirect && !window.__archWarned) {
+        window.__archWarned = true;
         NotifyCenter.push(`⚠ 检测到客户端 ${arch.version} 新架构但缺少 WorkBuddy-app.exe：切换功能已禁用，避免登录态损坏。请在 ⚙ 设置里手动指定该文件。`, 'err');
       }
     }
     if (inv && inv.ok && inv.invite_code) {
-      extra += `<div class="item"><span class="k">邀请码</span><span class="v"><code>${escapeHtml(inv.invite_code)}</code> · 已邀 ${Number(inv.invited_count) || 0} 人
+      extra += `<div class="item" data-extra="1"><span class="k">邀请码</span><span class="v"><code>${escapeHtml(inv.invite_code)}</code> · 已邀 ${Number(inv.invited_count) || 0} 人
         <button class="mini" onclick="navigator.clipboard.writeText('${escapeHtml(inv.invite_code)}');toast('邀请码已复制','ok')">复制</button></span></div>`;
     }
     const j = window.__login || {};
     if (j.type === 'ultimate') {
       const d = usg && usg.body && usg.body.data;
       if (d && d.credit != null) {
-        extra += `<div class="item"><span class="k">企业信用</span><span class="v">剩余 ${Number(d.credit).toFixed(1)} · 已用 ${Number(d.used || 0).toFixed(1)}</span></div>`;
+        extra += `<div class="item" data-extra="1"><span class="k">企业信用</span><span class="v">剩余 ${Number(d.credit).toFixed(1)} · 已用 ${Number(d.used || 0).toFixed(1)}</span></div>`;
       }
     }
-    if (extra && !kv.dataset.extrasDone) {
-      kv.dataset.extrasDone = '1';   // 档案每次重绘都置空，避免重复追加
-      kv.insertAdjacentHTML('beforeend', extra);
-    }
+    // 幂等重绘：先删自己加过的行再追加。
+    // 此前用 dataset.extrasDone 做一次性标志 —— 但标志挂在容器元素上永存，
+    // 后续 renderAccount 重建 innerHTML 后不再追加，行就"消失"了（issue #8 反馈①）。
+    kv.querySelectorAll('[data-extra]').forEach(n => n.remove());
+    if (extra) kv.insertAdjacentHTML('beforeend', extra);
   } catch (e) { /* 静默：附加信息失败不影响主档案 */ }
 }
 

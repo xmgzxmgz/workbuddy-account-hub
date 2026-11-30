@@ -7,6 +7,31 @@
 
 ---
 
+## v0.6.35（2026-11-30）— 🔧 5.12.1 实测通过后的 3 个跟进修复（issue #8 反馈①②③）
+
+反馈者已在 5.12.1 + v0.6.34 上确认核心可用（切换成功无弹窗、批量签到 13 成功、余额正常），
+跟进修掉 3 个非阻断问题：
+
+1. **「启动架构」行没显示（反馈①）**
+   根因：`loadProfileExtras` 用 `dataset.extrasDone` 做一次性追加标志，但标志挂在容器元素上
+   永存 —— 后续任何 `renderAccount` 重建 innerHTML 后不再追加，行就消失了。
+   修法：附加行带 `data-extra` 标记，每次先删后加（幂等）；`renderAccount` / `showAccountDetail`
+   渲染完自动补挂；架构告警通知改为只推一次。
+
+2. **登录态有效期「解析失败」（反馈②）**
+   反馈者提供了脱敏键名结构：5.12+ 的 `auth.expiresAt / refreshExpiresAt` 是 auth 顶层
+   **明文** epoch-ms（不在 $wbEncrypted 信封里），而旧解析依赖 JWT `exp` claim。
+   当 fallback token 拿不到可解析 JWT 时（token_len=1683 即此形态），改用登录态文件的
+   明文有效期键兜底（`jwt_fallback_from_auth_file`），无需新解密路径。
+
+3. **会话复制下拉白底白字（反馈③，minor）**
+   Windows WebView2 原生 `<select>/<option>` 不吃页面暗色 CSS。加 `:root{color-scheme:dark}`
+   与显式 select/option 配色。
+
+- bump 0.6.34 → 0.6.35
+
+---
+
 ## v0.6.34（2026-11-29）— 🚧 适配官方 5.12.1 双层启动架构（安全阀 + 直启 app.exe）
 
 官方 5.12.1（11-26 自动更新）从 Electron 单体改为「.NET 启动器 + `versions/<ver>/WorkBuddy-app.exe`」。
