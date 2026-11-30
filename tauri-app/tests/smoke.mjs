@@ -20,8 +20,14 @@ let html = readFileSync(join(root, 'src', 'index.html'), 'utf8');
 const js = readFileSync(join(root, 'src', 'main.js'), 'utf8');
 html = html.replace(/<script[^>]*src="main\.js"[^>]*><\/script>/, `<script>\n${js}\n</script>`);
 html = html.replace('</body>', `<script>
-window.addEventListener('load', () => { setTimeout(runSmoke, 400); });
+// 兜底：load 可能被资源（Tauri invoke 不存在等）阻塞，用 DOMContentLoaded + 轮询双保险
+if (document.readyState === 'complete') setTimeout(runSmoke, 400);
+else window.addEventListener('load', () => setTimeout(runSmoke, 400));
+setTimeout(runSmoke, 3000);   // 就算 load 不来也强制跑一次（runSmoke 幂等需防重复）
+let __smokeDone = false;
 function runSmoke() {
+  if (__smokeDone || document.getElementById('smoke-out')) return;
+  __smokeDone = true;
   const out = [];
   // 1) 函数存在性
   const missing = (window.__smoke?.fns || []).filter(n => !(window.__smoke.has(n)));
@@ -50,7 +56,9 @@ writeFileSync(join(tmp, 'index.html'), html);
 
 const dom = execFileSync(CHROME, [
   '--headless', '--disable-gpu', '--disable-sandbox', '--no-sandbox',
-  '--virtual-time-budget=6000', '--dump-dom', `file://${join(tmp, 'index.html')}`,
+  '--disable-dev-shm-usage', '--no-zygote',
+  '--virtual-time-budget=15000', '--timeout=20000',
+  '--dump-dom', `file://${join(tmp, 'index.html')}`,
 ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 
 const m = dom.match(/<pre id="smoke-out">([\s\S]*?)<\/pre>/);
