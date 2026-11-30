@@ -1041,6 +1041,24 @@ pub fn switch_account(vault: &Path, key: &str) -> Result<SwitchResult, String> {
 /// 验证（反馈者只实测了读 + 切换启动）。前端在切换前弹确认框，用户明确接受后传 true
 /// 放行；未确认时直接拒绝——不静默硬来（v0.6.36 安全阀第二层，issue #8）。
 pub fn switch_account_opts(vault: &Path, key: &str, allow_unverified_write: bool) -> Result<SwitchResult, String> {
+    switch_account_full(vault, key, allow_unverified_write, true)
+}
+
+/// v0.7.0 语义变更：会话归属改写（把源账号的会话"搬"给目标账号）从**默认行为**
+/// 降级为 **opt-in**。理由：
+/// 1. 官方从未设计过这种归并——客户端按 token \`sub\`(uid) 查 sessions，改写归属
+///    是在官方机制之外叠的私有行为，官方改 schema 就会出 issue #6 那类连锁 bug。
+/// 2. 「对话历史 100% 保留」的承诺在搬移语义下并不成立（源账号视角下对话消失）。
+/// 3. 会话库是用户最高价值数据，默认动它风险收益不成比例。
+///
+/// 默认（migrate_sessions=false）= 官方语义：只换登录态，各账号会话留在原 uid 名下。
+/// 想要「会话跟着走」的用户在设置里显式开启。
+pub fn switch_account_full(
+    vault: &Path,
+    key: &str,
+    allow_unverified_write: bool,
+    migrate_sessions: bool,
+) -> Result<SwitchResult, String> {
     // ===== 安全阀（v0.6.34，issue #8）=====
     // 官方 5.12+ 改成「.NET 启动器 + versions/<ver>/WorkBuddy-app.exe」双层架构：
     // 启动器带完整性校验/激活门禁，失败会弹 "cannot start safely"，且不再输出旧劫持协议
@@ -1156,7 +1174,11 @@ pub fn switch_account_opts(vault: &Path, key: &str, allow_unverified_write: bool
     let mut migrated_autos: i64 = 0;
     // pin_warn 提前声明：既承载会话置顶迁移告警，也承载会话归属迁移失败告警（见下）
     let mut pin_warn: Option<String> = None;
-    if let Some(cid) = &cur_uid {
+    if !migrate_sessions {
+        // v0.7.0 默认路径：不动会话库。各账号会话留在原 uid，切回去还能看到。
+        // （登录态已换，客户端按目标 uid 查 sessions——看不到源账号会话是**预期行为**，
+        //  与官方客户端原生切换一致。）
+    } else if let Some(cid) = &cur_uid {
         if *cid != target_uid {
             match migrate_sessions_user_id(cid, &target_uid) {
                 Ok((s, a)) => { migrated_sessions = s; migrated_autos = a; }
@@ -1202,9 +1224,14 @@ pub fn switch_account_opts(vault: &Path, key: &str, allow_unverified_write: bool
         restart_workbuddy: true,
         aggregate_id: String::new(),
         message: {
+            let session_note = if migrate_sessions {
+                format!("搬迁会话 {} 条、自动化 {} 条（【搬移】语义，切回原账号时这些会话不再显示；可在设置关闭会话跟随）", migrated_sessions, migrated_autos)
+            } else {
+                "会话保留在各自账号名下（官方语义；如需会话跟随可在设置开启）".to_string()
+            };
             let mut m = format!(
-                "已切换到目标账号（{}）：搬迁会话 {} 条、自动化 {} 条（归属为【搬移】而非复制，切回原账号时这些会话将不再显示），准备重启 WorkBuddy 生效",
-                key, migrated_sessions, migrated_autos
+                "已切换到目标账号（{}）：{}，准备重启 WorkBuddy 生效",
+                key, session_note
             );
             if let Some(w) = &pin_warn {
                 m.push_str(&format!("（⚠️ 会话置顶状态迁移未完成: {w}）"));

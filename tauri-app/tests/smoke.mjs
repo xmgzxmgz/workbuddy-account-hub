@@ -17,8 +17,11 @@ const CHROME = [
 if (!CHROME) { console.error('FAIL: 找不到 Chrome/Chromium'); process.exit(2); }
 
 let html = readFileSync(join(root, 'src', 'index.html'), 'utf8');
-const js = readFileSync(join(root, 'src', 'main.js'), 'utf8');
-html = html.replace(/<script[^>]*src="main\.js"[^>]*><\/script>/, `<script>\n${js}\n</script>`);
+// v0.7.0：多文件——把所有 <script src> 全部内联
+html = html.replace(/<script src="([^"]+)"><\/script>/g, (m, src) => {
+  const js = readFileSync(join(root, 'src', src), 'utf8');
+  return `<script>\n${js}\n</script>`;
+});
 html = html.replace('</body>', `<script>
 // 同步立即执行：脚本位于 body 末尾，DOM 已就绪，不依赖 load/timeout（CI 虚拟时间下最稳）
 var __smokeDone = false;
