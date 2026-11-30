@@ -375,11 +375,11 @@ process.stdin.on('end', () => {
 
 const DETECT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn detect_cache() -> &'static std::sync::Mutex<
-    std::collections::HashMap<&'static str, (std::time::Instant, Option<std::path::PathBuf>)>,
-> {
+type DetectCache = std::collections::HashMap<&'static str, (std::time::Instant, Option<std::path::PathBuf>)>;
+
+fn detect_cache() -> &'static std::sync::Mutex<DetectCache> {
     use std::sync::OnceLock;
-    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<&'static str, (std::time::Instant, Option<std::path::PathBuf>)>>> = OnceLock::new();
+    static CACHE: OnceLock<std::sync::Mutex<DetectCache>> = OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -925,10 +925,7 @@ fn at_rest_key_from_worker() -> Result<[u8; 32], String> {
 pub fn at_rest_seal_ready() -> bool {
     let Ok(key) = at_rest_key() else { return false; };
     // keyblob 缺失时按「可加密」处理（部分环境不落 keyblob），但若存在则必须匹配
-    match wb_enc::key_matches_device(&key) {
-        Some(ok) => ok,
-        None => true,
-    }
+    wb_enc::key_matches_device(&key).unwrap_or(true)
 }
 
 /// 把登录态文档里的敏感明文字段重新封装成 `$wbEncrypted` 信封（`decrypt_envelope_fields` 的逆运算）。
@@ -1161,7 +1158,7 @@ pub fn load_login() -> Option<LoginInfo> {
             if let Ok(mut d) = serde_json::from_str::<Value>(&s) {
                 // 新版客户端（5.6.0+）字段级加密感知：accessToken 为 $wbEncrypted 信封时，
                 // 调官方 WorkBuddy.exe 取钥解密为内存视图（绝不回写原文件）
-                let tok_is_env = d.get("auth").and_then(|a| a.get("accessToken")).map_or(false, is_field_envelope);
+                let tok_is_env = d.get("auth").and_then(|a| a.get("accessToken")).is_some_and(is_field_envelope);
                 if tok_is_env && !decrypt_envelope_fields(&mut d) {
                     dbg_log(&format!("load_login: {} 解密失败 → 未登录", p.display()));
                     continue; // 解密失败（无官方 exe / 规则失效）→ 维持「未登录」，get_all 的 auth_encrypted 给诊断
@@ -1224,7 +1221,8 @@ pub const BROWSER_UA: &str =
 /// 构建带超时与代理的 HTTP 客户端。
 /// - timeout: 整体 15s、connect 10s，避免网络挂起导致整个 get_all（含本地昵称）永久卡死 UI。
 /// - 代理：尊重 HTTPS_PROXY/HTTP_PROXY 等环境变量（如本机 Clash 127.0.0.1:7897），
-///   直连被墙/不通时自动走代理，避免无限等待。
+///
+///  直连被墙/不通时自动走代理，避免无限等待。
 fn make_client() -> reqwest::blocking::Client {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -1505,7 +1503,7 @@ pub fn refresh_tokens(rt: &str, domain: &str) -> Result<Value, String> {
     if status == 401 || status == 403 {
         return Err(format!(
             "refreshToken 已失效（HTTP {status}）：服务端不再接受该账号的 RT，只能重新登录。原始响应: {}",
-            &text.chars().take(200).collect::<String>()
+            text.chars().take(200).collect::<String>()
         ));
     }
     if status == 404 {
@@ -1517,7 +1515,7 @@ pub fn refresh_tokens(rt: &str, domain: &str) -> Result<Value, String> {
         return Err(format!("服务器繁忙（HTTP {status}），未消耗 refreshToken，可稍后重试"));
     }
     let parsed: Value = serde_json::from_str(&text)
-        .map_err(|_| format!("刷新接口返回非 JSON（HTTP {status}）: {}", &text.chars().take(160).collect::<String>()))?;
+        .map_err(|_| format!("刷新接口返回非 JSON（HTTP {status}）: {}", text.chars().take(160).collect::<String>()))?;
 
     // 业务码非 0 即失败。12153 = refresh token 无效（格式错/已吊销/已轮换）。
     if let Some(code) = parsed.get("code").and_then(|c| c.as_i64()) {
@@ -1541,7 +1539,7 @@ pub fn refresh_tokens(rt: &str, domain: &str) -> Result<Value, String> {
         // 只报"缺少 data"会让问题无法定位。
         return Err(format!(
             "刷新响应缺少 data（HTTP {status}）。原始响应: {}",
-            &text.chars().take(400).collect::<String>()
+            text.chars().take(400).collect::<String>()
         ));
     };
     if data.get("accessToken").and_then(|t| t.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
@@ -1626,9 +1624,9 @@ pub fn jwt_info() -> Value {
         "scope": pl.get("scope").cloned().unwrap_or(Value::Null),
         "email_verified": pl.get("email_verified").cloned().unwrap_or(Value::Null),
         "preferred_username": pl.get("preferred_username").cloned().unwrap_or(Value::Null),
-        "issued_at": iat.map(|t| iso(t)),
-        "auth_at": auth_time.map(|t| iso(t)),
-        "expires_at": exp.map(|t| iso(t)),
+        "issued_at": iat.map(iso),
+        "auth_at": auth_time.map(iso),
+        "expires_at": exp.map(iso),
         "remaining_days": days,
         "token_chars": login.token.len(),
         "token_type": pl.get("typ").cloned().unwrap_or(Value::Null),
@@ -1677,7 +1675,7 @@ pub fn get_all() -> Value {
     let mut auth_file = load_auth_file();
     // 加密登录态环境：allAccounts 的昵称/手机号也是信封 → 解密为内存视图供展示
     if let Some(af) = auth_file.as_mut() {
-        if af.get("auth").and_then(|a| a.get("accessToken")).map_or(false, is_field_envelope) {
+        if af.get("auth").and_then(|a| a.get("accessToken")).is_some_and(is_field_envelope) {
             decrypt_envelope_fields(af);
         }
     }
@@ -1848,11 +1846,10 @@ fn write_quota_cache(uid: &str, parsed: &Value, body: &Value) {
     let p = dir.join(format!("{}.json", uid));
     let payload = json!({ "ts": chrono_now_ms(), "parsed": parsed, "body": body, "status": 200 });
     let tmp = dir.join(format!("{}.tmp", uid));
-    if std::fs::write(&tmp, payload.to_string()).is_ok() {
-        if std::fs::rename(&tmp, &p).is_ok() {
+    if std::fs::write(&tmp, payload.to_string()).is_ok()
+        && std::fs::rename(&tmp, &p).is_ok() {
             let _ = set_permissions_600(&p);
         }
-    }
 }
 pub fn read_quota_cache(uid: &str) -> Option<Value> {
     let p = app_cache_dir().join(format!("{}.json", uid));
@@ -1861,8 +1858,8 @@ pub fn read_quota_cache(uid: &str) -> Option<Value> {
 
 /// 解析 get-user-resource 原始响应为标准化结构（别名兼容 + 合并 + 企业不限量）
 /// 兼容两种响应结构：
-///  - 新接口（#97550）：body.data.Accounts
-///  - 旧接口（已废弃）：body.data.Response.Data.Accounts
+/// - 新接口（#97550）：body.data.Accounts
+/// - 旧接口（已废弃）：body.data.Response.Data.Accounts
 pub fn parse_user_resource(raw: &Value) -> Value {
     let data = raw.get("data");
     let accounts = match data
@@ -1947,13 +1944,17 @@ pub fn get_quota() -> Value {
 /// 返回 { status, body(原始), parsed(标准化), login(脱敏), cached?(离线回退), permission_denied? }
 ///
 /// ⚠️ 接口变更（#97550）：官方把旧的单一 `get-user-resource` 拆成三个接口
-///   - `get-user-resource-summary`（聚合，无业务参数）
-///   - `get-user-resource-paid-packages`（付费包，需 PackageCodes=PAID_PACKAGE_CODES）
-///   - `get-user-resource-free-packages`（免费/赠送/体验包，需 PackageCodes=FREE_PACKAGE_CODES）
-/// 旧接口现在返回 code:10085「请求不合法」（即 403）。2026-09-08 实测：403 根因是网关 WAF 拦截
-/// 非浏览器 User-Agent 的请求（默认 reqwest UA 被判为脚本流量），并非 token 权限问题——
-/// 统一附加浏览器 UA（见 BROWSER_UA）后三接口均 200。若仍遇 403/10085 则返回
-/// `permission_denied: true` 并附清晰说明，而非吓人的原始 403。
+/// - `get-user-resource-summary`（聚合，无业务参数）
+/// - `get-user-resource-paid-packages`（付费包，需 PackageCodes=PAID_PACKAGE_CODES）
+/// - `get-user-resource-free-packages`（免费/赠送/体验包，需 PackageCodes=FREE_PACKAGE_CODES）
+///
+///  旧接口现在返回 code:10085「请求不合法」（即 403）。2026-09-08 实测：403 根因是网关 WAF 拦截
+///
+///  非浏览器 User-Agent 的请求（默认 reqwest UA 被判为脚本流量），并非 token 权限问题——
+///
+///  统一附加浏览器 UA（见 BROWSER_UA）后三接口均 200。若仍遇 403/10085 则返回
+///
+///  `permission_denied: true` 并附清晰说明，而非吓人的原始 403。
 pub fn get_quota_as(login: &LoginInfo) -> Value {
     // 当日切片窗口（免费包筛选用，官网 buildSlicePeriodRange 同口径：本地当日 00:00:00 ~ 23:59:59）
     let now = chrono::Local::now();

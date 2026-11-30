@@ -486,9 +486,6 @@ async fn checkin_all() -> Value {
     }).await
 }
 
-/// 查询所有「已保存登录态」账号的额度，按登记表原始顺序返回。
-/// v0.6.2 性能重写：async + spawn_blocking（不冻结 UI）+ 账号间并行请求
-/// （原串行 5 账号 × 每账号最多 15s → 现总耗时 = 最慢单账号，通常 1~3s）。
 // ===== v0.6.29：Roadmap 功能（webhook 通知 / 自动续期 / 会话复制）=====
 
 /// 通知 webhook：支持 Bark（GET {url}/{title}/{body}）与企业微信群机器人（POST JSON）。
@@ -730,6 +727,9 @@ fn enterprise_usage() -> Value {
     }
 }
 
+/// 查询所有「已保存登录态」账号的额度，按登记表原始顺序返回。
+/// v0.6.2 性能重写：async + spawn_blocking（不冻结 UI）+ 账号间并行请求
+/// （原串行 5 账号 × 每账号最多 15s → 现总耗时 = 最慢单账号，通常 1~3s）。
 #[tauri::command]
 async fn quota_all() -> Value {
     offload(move || {
@@ -757,9 +757,9 @@ async fn quota_all() -> Value {
                             // 成长系统仅个人版（实测 5.9.3）：企业形态自动改用同账号的
                             // 个人版快照 token；没有个人版快照则按登录态缺失跳过。
                             let login = if form == "enterprise" {
-                                account_login(&vault, &uid_only)
+                                account_login(vault, &uid_only)
                             } else {
-                                account_login(&vault, &key)
+                                account_login(vault, &key)
                             };
                             let r = match login {
                                 Some(login) => api::get_quota_as(&login),
@@ -919,9 +919,9 @@ async fn buddy_all_status() -> Value {
                             // 成长系统仅个人版（实测 5.9.3）：企业形态自动改用同账号的
                             // 个人版快照 token；没有个人版快照则按登录态缺失跳过。
                             let login = if form == "enterprise" {
-                                account_login(&vault, &uid_only)
+                                account_login(vault, &uid_only)
                             } else {
-                                account_login(&vault, &key)
+                                account_login(vault, &key)
                             };
                             let r = match login {
                                 Some(login) => api::buddy_status_as(&login),
@@ -1167,9 +1167,9 @@ async fn pet_energy_all() -> Value {
                             // 成长系统仅个人版（实测 5.9.3）：企业形态自动改用同账号的
                             // 个人版快照 token；没有个人版快照则按登录态缺失跳过。
                             let login = if form == "enterprise" {
-                                account_login(&vault, &uid_only)
+                                account_login(vault, &uid_only)
                             } else {
-                                account_login(&vault, &key)
+                                account_login(vault, &key)
                             };
                             let r = match login {
                                 Some(login) => api::pet_energy_as(&login),

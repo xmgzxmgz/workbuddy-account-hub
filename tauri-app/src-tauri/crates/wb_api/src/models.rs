@@ -209,7 +209,7 @@ fn chrono_like_ts() -> String {
 fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719468;
     let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as i64;
+    let doe = z - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
@@ -301,8 +301,8 @@ pub fn official_list() -> Value {
 
 /// 探测「当前使用模型」：扫描 WorkBuddy localStorage leveldb 二进制，返回命中的官方模型 id
 /// （只读，尽力而为；找不到返回 null）。跨平台候选目录：
-///   - macOS:   ~/.workbuddy/app/session/Local Storage/leveldb
-///   - Windows: %APPDATA%/WorkBuddy/app/session/Local Storage/leveldb 等
+/// - macOS:   ~/.workbuddy/app/session/Local Storage/leveldb
+/// - Windows: %APPDATA%/WorkBuddy/app/session/Local Storage/leveldb 等
 pub fn current_model() -> Value {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(home) = std::env::var("HOME") {

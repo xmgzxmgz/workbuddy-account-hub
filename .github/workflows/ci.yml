@@ -40,6 +40,14 @@ jobs:
           CXX: clang++
         run: cd tauri-app/src-tauri && cargo check
 
+      # v0.6.37：clippy 0-warning 门槛（本地已清零，防止新 lint 混进来）。
+      # 只对新增代码生效的保守策略：-D warnings 会把全部 warning 变 error。
+      - name: Rust clippy (0-warning gate)
+        env:
+          CC: clang
+          CXX: clang++
+        run: cd tauri-app/src-tauri && cargo clippy --workspace -- -D warnings
+
       # v0.6.19：此前 CI 只做 cargo check，仓库里的纯逻辑测试（models_roundtrip /
       # models_smoke 等）从不被执行，等于白写。这里补上。
       # 需要真实登录态/网络的测试都已标 #[ignore]，不会在 CI 里跑、也不会因缺环境失败。

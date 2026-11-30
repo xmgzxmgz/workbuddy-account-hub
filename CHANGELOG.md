@@ -7,6 +7,20 @@
 
 ---
 
+## v0.6.37（2026-11-30）— 🧹 clippy 清零 + CI lint 关卡
+
+- 本地安装 clippy 后首跑 61 个 warning；三轮 `--fix` + 手工把**全部**清零。
+  剩余均为 doc 注释格式（列表缩进/懒续行），已按 clippy 期望逐行校正；
+  顺带修正 2 处错位的 doc 段（quota_all 的说明曾被插断在 Roadmap 区块前）。
+- **CI Guard 新增 `cargo clippy --workspace -- -D warnings` 关卡**：此后任何新 warning
+  都会让 CI 红掉，不再依赖本地自觉。
+- wb_enc.rs 模块头两处格式重排（AAD 公式合并为行内续写，keyId 注解对齐列表项），
+  通过 rustdoc doctest 验证（19 套件全绿含 doc tests）。
+
+- bump 0.6.36 → 0.6.37
+
+---
+
 ## v0.6.36（2026-11-30）— 🛡 安全阀第二层 + spaces 启动自愈 + 启动并行化
 
 **安全阀第二层：5.12+ 写回未验证（issue #8）**

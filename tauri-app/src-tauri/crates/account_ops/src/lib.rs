@@ -119,11 +119,9 @@ pub fn vault_dir() -> PathBuf {
 /// 改写成某个 uid，用于「多账号会话合并」。该做法在 Windows 上会导致：
 ///   1) 会话归属信息被永久混淆、无法还原「原属哪个账号」；
 ///   2) 每次切换都把全部对话搬给目标账号，造成对话被改乱。
-/// WorkBuddy 在 Windows 上以登录态 token 的 `sub` 隔离会话，两个账号本就该各看各的对话。
-/// **切换 = 只换登录态（真实 token + 真实 uid），绝不改写会话库。** 故此处不再提供实现。
-
-
-/// 读取登录态文件中的当前 uid
+///
+// 历史说明：WorkBuddy 在 Windows 上以登录态 token 的 `sub` 隔离会话，两个账号本就该各看各的对话。
+// 切换 = 只换登录态（真实 token + 真实 uid），绝不改写会话库（见 switch_account_opts）。
 pub fn current_uid() -> Option<String> {
     let f = auth_file()?;
     let s = std::fs::read_to_string(&f).ok()?;
@@ -354,8 +352,8 @@ fn snapshot_exists(vault: &Path, uid: &str) -> bool {
 ///   1. local_storage 所有登记表并集（find_registry）
 ///   2. vault 目录下所有已有 snapshot/history 的账号（兜底，防登记表被官方压缩丢账号）
 ///   3. 当前登录账号（永远展示）
-/// 昵称优先级：在线文件/登记表明文 > vault 快照兜底（批量内存解密加密快照）。
-/// 把「目录名是裸 uid、但快照内容其实带 enterpriseId」的历史数据迁移到 `<uid>@<eid>`。
+///      昵称优先级：在线文件/登记表明文 > vault 快照兜底（批量内存解密加密快照）。
+///      把「目录名是裸 uid、但快照内容其实带 enterpriseId」的历史数据迁移到 `<uid>@<eid>`。
 ///
 /// v0.6.23 及以前的 vault 只用 uid 作目录名，企业版快照会以裸 uid 目录存放，
 /// 与个人版共用槽位。升级后必须先把这些目录改名，否则：
@@ -422,7 +420,7 @@ fn restore_personal_slot(vault: &Path, uid: &str, ent_dir: &Path) {
         cands.push((ts, dir));
     }
     if cands.is_empty() { return; }
-    cands.sort_by(|a, b| b.0.cmp(&a.0));
+    cands.sort_unstable_by_key(|b| std::cmp::Reverse(b.0));
     let src = &cands[0].1;
     let snap = target.join("snapshot");
     if copy_dir_all(src, &snap).is_ok() {
@@ -741,10 +739,11 @@ pub fn ensure_snapshot(vault: &Path) -> Result<EnsureSnapshotResult, String> {
 }
 
 /// 遍历本机所有已登记账号做一次备份：
-///   - 当前登录账号：全新备份（local_storage + 最新登录态），并刷新切换源；
-///   - 其他已保存账号：把其 canonical snapshot 归档为一份历史时间点（内容不动）；
-///   - 没保存过登录态的账号：跳过并说明原因。
-/// 返回每个账号的备份结果。
+/// - 当前登录账号：全新备份（local_storage + 最新登录态），并刷新切换源；
+/// - 其他已保存账号：把其 canonical snapshot 归档为一份历史时间点（内容不动）；
+/// - 没保存过登录态的账号：跳过并说明原因。
+///
+///  返回每个账号的备份结果。
 #[derive(Serialize)]
 pub struct BackupAllResult {
     pub uid: String,
@@ -1551,7 +1550,7 @@ pub fn restore_account(vault: &Path, uid: &str) -> Result<Value, String> {
                     if u == uid { Some((ts.to_string(), p)) } else { None }
                 })
                 .collect();
-            cands.sort_by(|a, b| b.0.cmp(&a.0));
+            cands.sort_unstable_by_key(|b| std::cmp::Reverse(b.0.clone()));
             if let Some((_, p)) = cands.into_iter().next() {
                 std::fs::rename(&p, &src).map_err(|e| format!("还原快照失败: {e}"))?;
                 restored = true;
@@ -1731,10 +1730,10 @@ fn now_ms_i64() -> i64 {
 /// 导致"program not found"失败（这正是 v0.5.0 用户报告的根因）。
 ///
 /// 涉及表（均按 user_id / owner_user_id 标记归属，无外键、无触发器，可安全改写）：
-///   - sessions.user_id                         会话列表（对话）——改写归属
-///   - automations.owner_user_id                定时任务归属——改写归属
-///   - automation_delivery_outbox.owner_user_id 自动化投递记录归属——改写归属
-///   - memory.user_id                           用户记忆库归属——改写归属
+/// - sessions.user_id                         会话列表（对话）——改写归属
+/// - automations.owner_user_id                定时任务归属——改写归属
+/// - automation_delivery_outbox.owner_user_id 自动化投递记录归属——改写归属
+/// - memory.user_id                           用户记忆库归属——改写归属
 ///
 /// 迁移前会备份原 db 到同目录 `.workbuddy.db.migrate-backup.<from>.<ts>`，失败不破坏原文件。
 /// 返回 (搬迁的会话数, 搬迁的自动化数)；出错时返回 Err（由调用方决定是否中止切换）。
@@ -1796,11 +1795,14 @@ pub fn migrate_sessions_user_id(from_uid: &str, to_uid: &str) -> Result<(i64, i6
 /// localStorage → 置顶映射仍挂在旧 `u:<from_uid>` 键下，新登录读 `u:<to_uid>`（空）→ 置顶丢失。
 ///
 /// 本函数精确匹配两类渲染层键并 re-key 到 to_uid：
-///   - `workbuddy-pinned-conversations:<uid>`（置顶会话列表，键以 `:<uid>` 结尾）
-///   - `wb:conversation-list:expanded-state:u:<uid>`（面板展开状态，键以 `:u:<uid>` 结尾）
-/// 注意：v0.5.2 曾只用 `:u:<uid>` 后缀，导致**只迁了 expanded-state、漏迁真正的置顶列表**；
-/// 这里用两个精确前缀分别匹配，确保切账号后置顶会话真正随之迁移。
-/// 必须在 WorkBuddy 已退出（leveldb 锁释放）后调用（switch_account 开头已 quit_workbuddy）。
+/// - `workbuddy-pinned-conversations:<uid>`（置顶会话列表，键以 `:<uid>` 结尾）
+/// - `wb:conversation-list:expanded-state:u:<uid>`（面板展开状态，键以 `:u:<uid>` 结尾）
+///
+///  注意：v0.5.2 曾只用 `:u:<uid>` 后缀，导致**只迁了 expanded-state、漏迁真正的置顶列表**；
+///
+///  这里用两个精确前缀分别匹配，确保切账号后置顶会话真正随之迁移。
+///
+///  必须在 WorkBuddy 已退出（leveldb 锁释放）后调用（switch_account 开头已 quit_workbuddy）。
 ///
 /// ⚠️ 设计为 best-effort：任何错误返回 Err(String) 作为【警告】，由调用方决定是否中止切换
 ///    （默认不中止——置顶丢失只是体验问题，不应阻断账号切换）。
@@ -2177,10 +2179,11 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
 /// 合并目标账号的登记表(entry_*.info)进当前 local_storage。
 ///
 /// 行为（保守合并，绝不破坏其他账号）：
-///   - 遍历目标快照 `snapshot/local_storage` 下的 `entry_*.info`；
-///   - 仅挑出 `userId == uid`（目标账号）的条目复制进当前 local_storage（覆盖同名 hash 文件，新增则创建）；
-///   - 其他账号的 entry 不动；若目标快照里没有该 uid 的 entry（常见，因为快照是共享登记表），
-///     则跳过——交给 WorkBuddy 重启后以新登录态自建当前账号 entry。
+/// - 遍历目标快照 `snapshot/local_storage` 下的 `entry_*.info`；
+/// - 仅挑出 `userId == uid`（目标账号）的条目复制进当前 local_storage（覆盖同名 hash 文件，新增则创建）；
+/// - 其他账号的 entry 不动；若目标快照里没有该 uid 的 entry（常见，因为快照是共享登记表），
+///
+///  则跳过——交给 WorkBuddy 重启后以新登录态自建当前账号 entry。
 ///
 /// 会话/记忆(workbuddy.db、sessions、memory)是全局共享的，本函数不触碰，切换登录态后自然可见，
 /// 这正是"用别的账号积分继续原对话"的实现路径（额度随登录态 uid 走，对话随共享库走）。
@@ -2318,9 +2321,10 @@ pub fn quit_workbuddy() -> Result<(), String> {
 
 /// 启动 WorkBuddy（切换后由用户点击「重启」触发）
 /// 定位 WorkBuddy 主程序可执行文件（用于切换后启动）。
-///   - macOS:   /Applications/WorkBuddy.app/Contents/MacOS/Electron（精确匹配，避免误杀 Hub 自身）
-///   - Windows: %LOCALAPPDATA%/Programs/WorkBuddy/WorkBuddy.exe（本机实际安装位置），
-///             候选回退到 ProgramFiles / ProgramFiles(x86) 下的 WorkBuddy/WorkBuddy.exe。
+/// - macOS:   /Applications/WorkBuddy.app/Contents/MacOS/Electron（精确匹配，避免误杀 Hub 自身）
+/// - Windows: %LOCALAPPDATA%/Programs/WorkBuddy/WorkBuddy.exe（本机实际安装位置），
+///
+///  候选回退到 ProgramFiles / ProgramFiles(x86) 下的 WorkBuddy/WorkBuddy.exe。
 pub fn workbuddy_exe() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let p = PathBuf::from(WB_EXE);
@@ -2393,9 +2397,9 @@ pub fn launch_workbuddy() -> Result<(), String> {
 /// 诊断会话存储一致性（运维 / 自助修复用，best-effort，不修改任何数据）。
 ///
 /// 返回 JSON 报告：
-///   - db_sessions_by_user: 各 user_id 的会话总数与软删数
-///   - deleted_sessions:    被软删（deleted_at 非空）的会话列表（最多 50 条）
-///   - renderer_leveldb_exists: 渲染层 leveldb 是否存在
+/// - db_sessions_by_user: 各 user_id 的会话总数与软删数
+/// - deleted_sessions:    被软删（deleted_at 非空）的会话列表（最多 50 条）
+/// - renderer_leveldb_exists: 渲染层 leveldb 是否存在
 ///
 /// 用途：用户遇到"会话不见了"时，先跑这个判断是「真删除 / 归属其他账号 / 仅是渲染层不显示」，
 /// 避免盲目改库。配合 `restore_deleted_session` 可一键恢复软删会话。
@@ -2406,10 +2410,8 @@ pub fn diagnose_sessions() -> String {
             if let Ok(mut stmt) = conn.prepare("SELECT user_id, COUNT(*), COALESCE(SUM(CASE WHEN deleted_at IS NOT NULL THEN 1 ELSE 0 END),0) FROM sessions GROUP BY user_id") {
                 if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) {
                     let mut by_user = serde_json::Map::new();
-                    for row in rows {
-                        if let Ok((uid, total, deleted)) = row {
-                            by_user.insert(uid, serde_json::json!({"total": total, "deleted": deleted}));
-                        }
+                    for (uid, total, deleted) in rows.flatten() {
+                        by_user.insert(uid, serde_json::json!({"total": total, "deleted": deleted}));
                     }
                     report.insert("db_sessions_by_user".into(), serde_json::Value::Object(by_user));
                 }
@@ -2417,10 +2419,8 @@ pub fn diagnose_sessions() -> String {
             if let Ok(mut stmt) = conn.prepare("SELECT id, title, deleted_at, user_id FROM sessions WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 50") {
                 if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))) {
                     let mut list = Vec::new();
-                    for row in rows {
-                        if let Ok((id, title, del, uid)) = row {
-                            list.push(serde_json::json!({"id": id, "title": title, "deleted_at": del, "user_id": uid}));
-                        }
+                    for (id, title, del, uid) in rows.flatten() {
+                        list.push(serde_json::json!({"id": id, "title": title, "deleted_at": del, "user_id": uid}));
                     }
                     report.insert("deleted_sessions".into(), serde_json::Value::Array(list));
                 }
@@ -2430,12 +2430,10 @@ pub fn diagnose_sessions() -> String {
                 if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?))) {
                     let mut ids = Vec::new();
                     let mut cnt = 0usize;
-                    for row in rows {
-                        if let Ok((id, uid, la, st)) = row {
-                            cnt += 1;
-                            if ids.len() < 60 {
-                                ids.push(serde_json::json!({"id": id, "user_id": uid, "last_activity_at": la, "status": st}));
-                            }
+                    for (id, uid, la, st) in rows.flatten() {
+                        cnt += 1;
+                        if ids.len() < 60 {
+                            ids.push(serde_json::json!({"id": id, "user_id": uid, "last_activity_at": la, "status": st}));
                         }
                     }
                     report.insert("empty_title_count".into(), serde_json::json!(cnt));
@@ -2447,12 +2445,10 @@ pub fn diagnose_sessions() -> String {
                 if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))) {
                     let mut ids = Vec::new();
                     let mut cnt = 0usize;
-                    for row in rows {
-                        if let Ok((id, title, uid, la)) = row {
-                            cnt += 1;
-                            if ids.len() < 60 {
-                                ids.push(serde_json::json!({"id": id, "title": title, "user_id": uid, "last_activity_at": la}));
-                            }
+                    for (id, title, uid, la) in rows.flatten() {
+                        cnt += 1;
+                        if ids.len() < 60 {
+                            ids.push(serde_json::json!({"id": id, "title": title, "user_id": uid, "last_activity_at": la}));
                         }
                     }
                     report.insert("terminated_count".into(), serde_json::json!(cnt));
@@ -2494,11 +2490,12 @@ pub fn restore_deleted_session(id: &str) -> Result<(), String> {
 /// ⚠️ 必须在 WorkBuddy 已退出（leveldb 锁释放）后调用，否则打开会失败。
 ///
 /// 实现采用「字节级安全插入」而非 JSON 解析：
-///   - 渲染层 value 是 JSON 数组（可能带前导/外层包裹字节）；
-///   - 不解析、不假设编码，只在最后一个 `]`（数组闭合）前插入 `"<sid>"`，
-///     若数组非空则补前导逗号，空数组则直接构造 `["<sid>"]`；
-///   - 保留 `]` 之前/之后的所有原始字节（包裹字节原样不动），避免破坏 Chromium/WorkBuddy 的存储格式；
-///   - 若 sid 已存在于置顶列表（字节级子串匹配）则幂等跳过。
+/// - 渲染层 value 是 JSON 数组（可能带前导/外层包裹字节）；
+/// - 不解析、不假设编码，只在最后一个 `]`（数组闭合）前插入 `"<sid>"`，
+///
+///  若数组非空则补前导逗号，空数组则直接构造 `["<sid>"]`；
+/// - 保留 `]` 之前/之后的所有原始字节（包裹字节原样不动），避免破坏 Chromium/WorkBuddy 的存储格式；
+/// - 若 sid 已存在于置顶列表（字节级子串匹配）则幂等跳过。
 pub fn add_pinned_session(uid: &str, sid: &str) -> Result<(), String> {
     let mut dir = workbuddy_home();
     dir.push("app");
@@ -2576,19 +2573,17 @@ pub fn export_sessions(uid: &str, include_deleted: bool) -> String {
                     r.get::<_, Option<i64>>(7)?,
                     r.get::<_, String>(8)?,
                 ))) {
-                    for row in rows {
-                        if let Ok((id, title, custom_title, status, created, updated, last, deleted, _u)) = row {
-                            list.push(serde_json::json!({
-                                "id": id,
-                                "title": title,
-                                "custom_title": custom_title,
-                                "status": status,
-                                "created_at": created,
-                                "updated_at": updated,
-                                "last_activity_at": last,
-                                "deleted_at": deleted,
-                            }));
-                        }
+                    for (id, title, custom_title, status, created, updated, last, deleted, _u) in rows.flatten() {
+                        list.push(serde_json::json!({
+                            "id": id,
+                            "title": title,
+                            "custom_title": custom_title,
+                            "status": status,
+                            "created_at": created,
+                            "updated_at": updated,
+                            "last_activity_at": last,
+                            "deleted_at": deleted,
+                        }));
                     }
                 }
             }
@@ -2663,13 +2658,11 @@ pub fn diagnose_pinned(uid: &str) -> String {
         if let Ok(conn) = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY) {
             if let Ok(mut stmt) = conn.prepare("SELECT id, deleted_at FROM sessions WHERE user_id = ?1") {
                 if let Ok(rows) = stmt.query_map([uid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))) {
-                    for row in rows {
-                        if let Ok((id, del)) = row {
-                            if del.is_some() {
-                                soft_deleted.insert(id);
-                            } else {
-                                valid.insert(id);
-                            }
+                    for (id, del) in rows.flatten() {
+                        if del.is_some() {
+                            soft_deleted.insert(id);
+                        } else {
+                            valid.insert(id);
                         }
                     }
                 }
@@ -2743,11 +2736,9 @@ pub fn cleanup_orphan_pinned(uid: &str) -> Result<usize, String> {
     if let Some(db) = workbuddy_db_path() {
         if let Ok(conn) = Connection::open(&db) {
             if let Ok(mut stmt) = conn.prepare("SELECT id FROM sessions WHERE user_id = ?1 AND deleted_at IS NULL") {
-                if let Ok(rows) = stmt.query_map([uid], |r| Ok(r.get::<_, String>(0)?)) {
-                    for row in rows {
-                        if let Ok(id) = row {
-                            valid.insert(id);
-                        }
+                if let Ok(rows) = stmt.query_map([uid], |r| r.get::<_, String>(0)) {
+                    for id in rows.flatten() {
+                        valid.insert(id);
                     }
                 }
             }
@@ -2782,10 +2773,11 @@ fn sum_credit_json(s: &str) -> f64 {
 ///
 /// 数据源：本地 `workbuddy.db` 的 `sessions` 表 LEFT JOIN `session_usage` 表。
 /// `session_usage` 每条记录对应一个会话的消耗：
-///   - `used`       累计消耗 token 数
-///   - `size`       上下文窗口大小（token）
-///   - `credit_json` 费用明细（各模型/能力 hash → 积分），求和得该会话总费用
-/// 这与官网 `profile/plans-usage` 用量明细页的底层数据一致，本函数把它在本地还原出来。
+/// - `used`       累计消耗 token 数
+/// - `size`       上下文窗口大小（token）
+/// - `credit_json` 费用明细（各模型/能力 hash → 积分），求和得该会话总费用
+///
+///  这与官网 `profile/plans-usage` 用量明细页的底层数据一致，本函数把它在本地还原出来。
 ///
 /// 返回 JSON：{ uid, count, total_used, total_credits, conversations:[...] }，
 /// conversations 按「用量更新时间 / 最后活动时间」倒序，最多 `limit` 条。
@@ -2819,25 +2811,23 @@ pub fn usage_summary(uid: &str, limit: i64) -> String {
                     r.get::<_, Option<String>>(8)?,
                     r.get::<_, Option<i64>>(9)?,
                 ))) {
-                    for row in rows {
-                        if let Ok((id, title, custom_title, model, status, last, used, size, cj, updu)) = row {
-                            let credits = cj.as_deref().map(sum_credit_json).unwrap_or(0.0);
-                            let used_v = used.unwrap_or(0);
-                            total_used += used_v;
-                            total_credits += credits;
-                            count += 1;
-                            list.push(serde_json::json!({
-                                "id": id,
-                                "title": custom_title.or(title),
-                                "model": model,
-                                "status": status,
-                                "used": used_v,
-                                "size": size,
-                                "credits": (credits * 100.0).round() / 100.0,
-                                "last_activity_at": last,
-                                "usage_updated_at": updu,
-                            }));
-                        }
+                    for (id, title, custom_title, model, status, last, used, size, cj, updu) in rows.flatten() {
+                        let credits = cj.as_deref().map(sum_credit_json).unwrap_or(0.0);
+                        let used_v = used.unwrap_or(0);
+                        total_used += used_v;
+                        total_credits += credits;
+                        count += 1;
+                        list.push(serde_json::json!({
+                            "id": id,
+                            "title": custom_title.or(title),
+                            "model": model,
+                            "status": status,
+                            "used": used_v,
+                            "size": size,
+                            "credits": (credits * 100.0).round() / 100.0,
+                            "last_activity_at": last,
+                            "usage_updated_at": updu,
+                        }));
                     }
                 }
             }
@@ -2853,11 +2843,13 @@ pub fn usage_summary(uid: &str, limit: i64) -> String {
 /// 导出某账号「对话历史」（会话清单 + 可选消耗），JSON 字符串，供留档 / 自助核对。
 ///
 /// 与 `export_sessions`（纯防丢元数据）不同，本函数面向「用量明细 / 对话历史」场景：
-///   - 默认导出全部未软删会话（含 id/标题/模型/状态/时间）；
-///   - `with_usage=true` 时额外 LEFT JOIN `session_usage`，附上每个会话的
-///      used / size / credits（费用积分），并在顶层给出 total_used / total_credits 聚合；
-///   - `include_deleted=true` 连软删会话一并导出。
-/// 全程只读，不修改任何数据，无需退出 WorkBuddy。
+/// - 默认导出全部未软删会话（含 id/标题/模型/状态/时间）；
+/// - `with_usage=true` 时额外 LEFT JOIN `session_usage`，附上每个会话的
+///
+///  used / size / credits（费用积分），并在顶层给出 total_used / total_credits 聚合；
+/// - `include_deleted=true` 连软删会话一并导出。
+///
+///  全程只读，不修改任何数据，无需退出 WorkBuddy。
 pub fn export_conversation_history(uid: &str, include_deleted: bool, with_usage: bool) -> String {
     let mut out = serde_json::Map::new();
     out.insert("uid".into(), serde_json::json!(uid));
@@ -2888,50 +2880,46 @@ pub fn export_conversation_history(uid: &str, include_deleted: bool, with_usage:
                     r.get::<_, i64>(7)?,
                     r.get::<_, Option<i64>>(8)?,
                 ))) {
-                    for row in rows {
-                        if let Ok((id, title, custom_title, model, status, created, updated, last, deleted)) = row {
-                            let mut item = serde_json::json!({
-                                "id": id,
-                                "title": title,
-                                "custom_title": custom_title,
-                                "model": model,
-                                "status": status,
-                                "created_at": created,
-                                "updated_at": updated,
-                                "last_activity_at": last,
-                                "deleted_at": deleted,
-                            });
-                            if with_usage {
-                                let mut used: i64 = 0;
-                                let mut size: i64 = 0;
-                                let mut credits: f64 = 0.0;
-                                if let Ok(mut us) = conn.prepare(
-                                    "SELECT used, size, credit_json FROM session_usage WHERE session_id = ?1",
-                                ) {
-                                    if let Ok(r2) = us.query_map([&id], |r| Ok((
-                                        r.get::<_, Option<i64>>(0)?,
-                                        r.get::<_, Option<i64>>(1)?,
-                                        r.get::<_, Option<String>>(2)?,
-                                    ))) {
-                                        for x in r2 {
-                                            if let Ok((u, s, cj)) = x {
-                                                used = u.unwrap_or(0);
-                                                size = s.unwrap_or(0);
-                                                if let Some(c) = &cj {
-                                                    credits += sum_credit_json(c);
-                                                }
-                                            }
+                    for (id, title, custom_title, model, status, created, updated, last, deleted) in rows.flatten() {
+                        let mut item = serde_json::json!({
+                            "id": id,
+                            "title": title,
+                            "custom_title": custom_title,
+                            "model": model,
+                            "status": status,
+                            "created_at": created,
+                            "updated_at": updated,
+                            "last_activity_at": last,
+                            "deleted_at": deleted,
+                        });
+                        if with_usage {
+                            let mut used: i64 = 0;
+                            let mut size: i64 = 0;
+                            let mut credits: f64 = 0.0;
+                            if let Ok(mut us) = conn.prepare(
+                                "SELECT used, size, credit_json FROM session_usage WHERE session_id = ?1",
+                            ) {
+                                if let Ok(r2) = us.query_map([&id], |r| Ok((
+                                    r.get::<_, Option<i64>>(0)?,
+                                    r.get::<_, Option<i64>>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))) {
+                                    for (u, s, cj) in r2.flatten() {
+                                        used = u.unwrap_or(0);
+                                        size = s.unwrap_or(0);
+                                        if let Some(c) = &cj {
+                                            credits += sum_credit_json(c);
                                         }
                                     }
                                 }
-                                total_used += used;
-                                total_credits += credits;
-                                item["used"] = serde_json::json!(used);
-                                item["size"] = serde_json::json!(size);
-                                item["credits"] = serde_json::json!((credits * 100.0).round() / 100.0);
                             }
-                            list.push(item);
+                            total_used += used;
+                            total_credits += credits;
+                            item["used"] = serde_json::json!(used);
+                            item["size"] = serde_json::json!(size);
+                            item["credits"] = serde_json::json!((credits * 100.0).round() / 100.0);
                         }
+                        list.push(item);
                     }
                 }
             }

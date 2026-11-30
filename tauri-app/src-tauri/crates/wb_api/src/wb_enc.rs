@@ -12,18 +12,12 @@
 //!      一次性提取后保存到 `~/.workbuddy-account-hub/at-rest-key`。
 //!   2. protector = SHA-256( utf8(atRestSecretKey 字符串) )
 //!      keyId       = SHA-256(protector) 前 16 位 hex
-//!                  （等于 `~/.workbuddy/keyblob` 中 slot 的 protectorKeyId，
-//!                    可用于校验密钥是否匹配当前设备）
+//!      （等于 `~/.workbuddy/keyblob` 中 slot 的 protectorKeyId，可用于校验密钥）
 //!   3. 信封 = base64( JSON{suite:1, keyId, nonce, authTag, ciphertext} )
 //!      明文  = AES-256-GCM(key=protector, nonce, ciphertext, aad, tag=authTag)
-//!   4. AAD = "WB-AAD\0" + 0x01
-//!          + len32("WBEV1") + "WBEV1"        // sym-v1 field 帧类型
-//!          + len32("sym-v1") + "sym-v1"
-//!          + u32be(suite=1)
-//!          + len32(keyId) + keyId
-//!          + 0x02                             // S.field
-//!          + 0x00                             // sequence = undefined
-//!          + 0x00                             // final = undefined
+//!   4. AAD = "WB-AAD\0" + 0x01 + len32("WBEV1") + "WBEV1" + len32("sym-v1")
+//!      + "sym-v1" + u32be(suite=1) + len32(keyId) + keyId + 0x02 /* S.field */
+//!      + 0x00 /* sequence */ + 0x00 /* final */
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
