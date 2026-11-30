@@ -25,6 +25,13 @@ jobs:
       - name: Frontend syntax check (node --check)
         run: node --check tauri-app/src/main.js
 
+      # v0.6.38：DOM 冒烟——无头 Chrome 断言全局函数齐全 + 7 个 tab 均有可见面板
+      # （防"切 tab 黑屏"回归，即 v0.6.31/32 那类问题；纯静态检查抓不到）
+      - name: Frontend smoke test (headless Chrome DOM assertions)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq chromium chromium-driver >/dev/null
+          cd tauri-app && node tests/smoke.mjs
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 

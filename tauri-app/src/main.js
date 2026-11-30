@@ -759,7 +759,10 @@ function showAccountList(accs, cur) {
   const al = $('acc-list'); if (!al) return;
   al.innerHTML = '';
   if (!accs.length) { al.innerHTML = '<div class="empty">无已登记账号</div>'; return; }
-  accs.forEach(a => {
+  // v0.6.38：可用（有快照）在前；未登录的折叠成一行（点开展开）
+  const avail = accs.filter(a => a.has_snapshot);
+  const nosnap = accs.filter(a => !a.has_snapshot);
+  const renderAccNode = a => {
     const k = a.key || a.uid;          // 账号键：个人版=<uid>，企业版=<uid>@<eid>
     const div = document.createElement('div');
     div.className = 'acc' + (k === cur ? ' active' : '');
@@ -793,8 +796,26 @@ function showAccountList(accs, cur) {
       ${badge}
       <div class="acc-actions">${moreBtn}</div>`;
     div.onclick = () => selectAccount(a, accs);
-    al.appendChild(div);
-  });
+    return div;
+  };
+  avail.forEach(a => al.appendChild(renderAccNode(a)));
+  if (nosnap.length) {
+    const fold = document.createElement('div');
+    fold.className = 'empty';
+    fold.style.cssText = 'cursor:pointer;padding:7px 10px;font-size:11px;user-select:none;';
+    fold.innerHTML = `▸ 未登录（${nosnap.length}）— 无快照不可切换`;
+    fold.title = '这些账号在登记表里但本机没有登录态快照';
+    const wrap = document.createElement('div');
+    wrap.style.display = 'none';
+    fold.onclick = () => {
+      const open = wrap.style.display === 'none';
+      wrap.style.display = open ? '' : 'none';
+      fold.innerHTML = (open ? '▾' : '▸') + ` 未登录（${nosnap.length}）— 无快照不可切换`;
+    };
+    al.appendChild(fold);
+    al.appendChild(wrap);
+    nosnap.forEach(a => wrap.appendChild(renderAccNode(a)));
+  }
   accountsCache = accs;
 }
 
@@ -1442,16 +1463,70 @@ async function restoreAccount(uid) {
   refreshAccounts();
 }
 
+// ===== 签到历史持久化（v0.6.38）：按日存 localStorage，重启不丢 =====
+// 结构：{ 'YYYY-MM-DD': { ok: n, skipped: n, fail: n, accounts: {uid: 'ok'|'skipped'|'fail'} } }
+function ckHistKey() { return 'acc_hub_checkin_hist_v1'; }
+function ckHist() { try { return JSON.parse(localStorage.getItem(ckHistKey())) || {}; } catch { return {}; } }
+function ckHistSave(h) { try { localStorage.setItem(ckHistKey(), JSON.stringify(h)); } catch {} }
+function ckHistRecord(results) {
+  if (!results || !results.length) return;
+  const t = new Date(), ds = `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+  const h = ckHist();
+  const day = h[ds] || { ok: 0, skipped: 0, fail: 0, accounts: {} };
+  for (const r of results) {
+    if (!r.uid) continue;
+    const st = r.skipped ? 'skipped' : (r.ok ? 'ok' : 'fail');
+    day.accounts[r.uid] = st;
+  }
+  day.ok = Object.values(day.accounts).filter(x => x === 'ok').length;
+  day.skipped = Object.values(day.accounts).filter(x => x === 'skipped').length;
+  day.fail = Object.values(day.accounts).filter(x => x === 'fail').length;
+  h[ds] = day;
+  // 只留 180 天
+  const keys = Object.keys(h).sort();
+  while (keys.length > 180) delete h[keys.shift()];
+  ckHistSave(h);
+}
+// 本月签到天数：当天 accounts 非空即算"签过"（含 skipped=服务端已签）
+function ckMonthStats() {
+  const t = new Date();
+  const prefix = `${t.getFullYear()}-${pad(t.getMonth() + 1)}`;
+  const h = ckHist();
+  let days = 0, okDays = 0;
+  for (const ds of Object.keys(h)) {
+    if (!ds.startsWith(prefix)) continue;
+    const d = h[ds];
+    if (Object.keys(d.accounts || {}).length) {
+      days++;
+      if (d.ok > 0) okDays++;
+    }
+  }
+  const total = t.getDate();   // 本月已过天数
+  return { days, okDays, total };
+}
+
 async function doCheckinAll() {
   toast('正在签到所有已登录账号…');
   const r = await invoke('checkin_all').catch(e => ({ error: String(e) }));
   if (r && r.error) { toast('批量签到失败: ' + r.error); return; }
   renderCheckinAll(r.results || []);
+  ckHistRecord(r.results || []);   // v0.6.38：持久化
   const s = r.summary || {};
   const relogin = (r.results || []).filter(x => x.needs_relogin).length;
   toast(`批量签到完成：成功 ${s.ok || 0} · 跳过 ${s.skipped || 0} · 失败 ${s.fail || 0}`
     + (relogin ? ` · 需重新登录 ${relogin}` : ''));
+  renderCheckinMonth();
   if (relogin) loadPreflight();
+}
+
+// 月度统计行（签到历史表格上方）
+function renderCheckinMonth() {
+  const box = $('ck-month'); if (!box) return;
+  const st = ckMonthStats();
+  const pct = st.total ? Math.round(st.days / st.total * 100) : 0;
+  box.innerHTML = `<span>本月签到 <b style="color:var(--green)">${st.days}</b> / ${st.total} 天（成功率 ${pct}%）</span>` +
+    `<span>其中全部成功 <b>${st.okDays}</b> 天</span>` +
+    `<span class="empty">历史保存在本机，仅保留 180 天</span>`;
 }
 
 function renderCheckinAll(results) {
@@ -1573,7 +1648,14 @@ function renderQuotaAll(results, opts) {
   const tb = $('qa-tbody'); if (!tb) return;
   if (!results || !results.length) { tb.innerHTML = '<tr><td colspan="7" class="empty">无已登录账号</td></tr>'; return; }
   // 全量加载时记录原始结果，供搜索/排名过滤重渲染（不覆盖）
-  if (opts.full !== false) lastQuotaAllResults = results;
+  if (opts.full !== false) {
+    lastQuotaAllResults = results;
+    // v0.6.38：批量额度成功也喂趋势记录（此前只有单账号 get_quota 记，批量路径数据更全）
+    for (const r of results) {
+      const q = (r.parsed && Array.isArray(r.parsed.packages)) ? adaptParsed(r.parsed) : parseQuota(r.body);
+      if (q && q.grandRemain != null && r.uid) recordTrend(r.uid, q.grandRemain);
+    }
+  }
   let rows = results.slice();
   // 排名模式：1=按全部剩余额度降序、2=按最快过期升序（仅影响展示顺序）
   if (opts.rank === 2) {
@@ -1692,6 +1774,7 @@ function renderTrend(uid) {
     svg.innerHTML = '';
     return;
   }
+  // v0.6.38：显示已记录天数（批量查询也会写入，数据密度比以前高）
   const W = 680, H = 130, p = 10;
   const vals = arr.map(x => x.remain);
   const max = Math.max(1, ...vals), min = Math.min(0, ...vals), span = (max - min) || 1;
@@ -2616,6 +2699,16 @@ function bootBootstrap() {
 bootLog('脚本末尾：准备调用 bootBootstrap');
 bootBootstrap();
 bootLog('脚本末尾：bootBootstrap 已调用');
+
+// ===== 冒烟测试钩子（v0.6.38）：无头 Chrome 断言用，不改变运行行为 =====
+window.__smoke = {
+  fns: ['showTab','renderAccount','renderJwt','renderEnv','renderQuota','renderQuotaAll',
+        'renderCheckinAll','renderCheckinMonth','loadBuddy','loadGrowthTasks','loadMemoryAll',
+        'loadPreflight','doCheckinAll','buildDailyReport','switchTo','renderToolsPanel',
+        'recordTrend','renderTrend','showAccountList','repairSpaces','copyGatewayUrl'],
+  has: (n) => typeof window[n] === 'function',
+  tabs: ['account','checkin','quota','health','pet','memory','tools'],
+};
 
 // ===== 顶栏功能 tab（v0.6.28）：替代上下滚动找功能 =====
 // 点击只显示对应分组的区块。折叠状态被尊重：tab 切换不会展开被折叠的区块。

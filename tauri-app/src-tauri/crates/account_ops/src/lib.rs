@@ -443,6 +443,7 @@ pub fn cleanup_vault(vault: &Path) {
         if name.starts_with('.') { continue; }
         let hist = p.join("history");
         let Ok(hrd) = std::fs::read_dir(&hist) else { continue };
+        cleanup_history_by_size(&hist);  // v0.6.38：体积上限（120MB/账号）
         // 目录名是毫秒时间戳，按数值排序，最大的（最新的）保留 KEEP 份
         let mut entries: Vec<(u64, std::path::PathBuf)> = hrd
             .flatten()
@@ -811,6 +812,32 @@ fn archive_snapshot(vault: &Path, uid: &str) -> Result<(usize, bool), String> {
     cleanup_history(vault, uid);
     Ok((count_files(&hist_dest.join("local_storage")), auth_included))
 }
+
+/// 按体积限制清理 history（v0.6.38）：超 120MB 时从最旧开始删。
+/// 实测每份快照 10~25MB（含 workbuddy.db 会话库），只限份数对高频切换账号不够。
+fn cleanup_history_by_size(hist: &Path) -> usize {
+    const HISTORY_MAX_BYTES: u64 = 120 * 1024 * 1024;
+    let Ok(rd) = std::fs::read_dir(hist) else { return 0 };
+    let mut entries: Vec<(u64, u64, std::path::PathBuf)> = rd
+        .flatten()
+        .filter_map(|d| {
+            let n = d.file_name().to_str()?.to_string();
+            let ts: u64 = n.parse().ok()?;
+            Some((ts, dir_size(&d.path()), d.path()))
+        })
+        .collect();
+    let total: u64 = entries.iter().map(|(_, s, _)| s).sum();
+    if total <= HISTORY_MAX_BYTES { return 0; }
+    entries.sort_by_key(|(ts, _, _)| *ts);
+    let mut cur = total;
+    let mut removed = 0usize;
+    for (_, sz, dir) in &entries {
+        if cur <= HISTORY_MAX_BYTES { break; }
+        if std::fs::remove_dir_all(dir).is_ok() { cur -= sz; removed += 1; }
+    }
+    removed
+}
+
 
 /// 列出某个账号（或全部账号）的历史备份元数据。uid=None 时返回全部。
 pub fn list_backups(vault: &Path, uid: Option<&str>) -> Vec<BackupMeta> {
