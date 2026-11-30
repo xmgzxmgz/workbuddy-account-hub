@@ -309,7 +309,16 @@ async function claimGrowthTask(taskId) {
 
 // ===== 高级工具面板（v0.6.29：webhook / 自动续期 / 会话复制 / OpenAI 网关）=====
 const TOOLS_KEY = 'acc_hub_tools_v1';
-function toolsCfg() { try { return JSON.parse(localStorage.getItem(TOOLS_KEY)) || {}; } catch (e) { return {}; } }
+// migrateSessions 默认 true（v0.7.1 应用户要求回归旧默认：切换时会话跟随搬移）。
+// 注意这是有意选择——官方语义更安全（v0.7.0 评注），但该用户的多账号用法
+// 就建立在"切到 B 账号用 A 的对话"上，关闭等于砍核心用法。
+function toolsCfg() {
+  try {
+    const c = JSON.parse(localStorage.getItem(TOOLS_KEY)) || {};
+    if (typeof c.migrateSessions !== 'boolean') c.migrateSessions = true;  // 默认开
+    return c;
+  } catch (e) { return { migrateSessions: true }; }
+}
 function saveToolsCfg(patch) {
   const c = Object.assign(toolsCfg(), patch);
   try { localStorage.setItem(TOOLS_KEY, JSON.stringify(c)); } catch (e) {}

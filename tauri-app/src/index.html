@@ -851,10 +851,10 @@
         </div>
       </div>
       <div class="panel">
-        <h2>切换语义 <span class="tag">v0.7.0 起：会话跟随默认关闭</span></h2>
+        <h2>切换语义 <span class="tag">会话跟随默认开启</span></h2>
         <div class="kv" style="font-size:11.5px;line-height:1.7;">
-          <div class="item"><span class="k">默认</span><span class="v">只换登录态——各账号会话留在原 uid 名下（官方客户端原生语义，切回去还能看到）</span></div>
-          <div class="item"><span class="k">会话跟随</span><span class="v">切换时把源账号会话【搬移】给目标账号——切回原账号看不到这些会话，官方改 schema 时有连锁风险</span></div>
+          <div class="item"><span class="k">会话跟随（默认开）</span><span class="v">切换时把源账号会话【搬移】给目标账号——切回原账号看不到这些会话；官方升级 schema 时有连锁风险（issue #6 类）</span></div>
+          <div class="item"><span class="k">关闭后</span><span class="v">只换登录态——各账号会话留在原 uid 名下（官方客户端原生语义，切回去还能看到）</span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center;">
           <button class="mini" id="ms-btn" onclick="toggleMigrateSessions()">读取中…</button>
