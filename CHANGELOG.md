@@ -7,6 +7,25 @@
 
 ---
 
+## v0.7.4（2026-11-30）— 🧹 遗留三连清（截图重生 / manual 说明 / 趋势与通知架构补课）
+
+**1）README 截图重生**：docs/images 三张图换成 headless Chrome 渲染当前 UI 的新截图
+（含 mock invoke 演示数据），UI 已对齐 v0.7.x（切换语义卡片、健康点等都在）。
+顺带产出 `tests/shoot.mjs`（node 版，execFileSync 在部分环境下退出码非零，python 复刻版可用）。
+
+**2）manual 调试脚本使用说明**：两个 tests/manual/ 各加 README——
+症状 → 脚本 → 命令 对照表（9 个 #[ignore] 脚本不再"诚实遗弃"），附脱敏提醒。
+
+**3）趋势稀疏 + 通知分级（架构补课）**：
+- 趋势：启动 10s 后自动拉一次 `quota_all`（喂点跟随，不再等用户点按钮）；
+  旧 `autoRefresh` 配置自动迁移到 `autoRenew`；清理 render.js 尾部的死代码 setInterval。
+- 通知：err 独立持久通道（`acc_hub_errors_v1`，50 条上限），不被瞬时 info 挤出；
+  消息中心加「⚠ 仅看错误（N）」过滤入口。
+
+- bump 0.7.3 → 0.7.4
+
+---
+
 ## v0.7.3（2026-11-30）— 🔧 第二轮锐评：五项工程修复（含一个假守护）
 
 第二轮"真用一遍"锐评挖出的功能空洞，全修：

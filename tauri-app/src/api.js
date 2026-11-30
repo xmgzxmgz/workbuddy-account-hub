@@ -621,10 +621,10 @@ function renderCheckinAll(results) {
 
 // ===== 全部账号额度（每个账号用各自 vault 快照登录态查官方计费三接口） =====
 // 补齐 dashboard 只能看当前登录态单账号的局限：覆盖全部已登记账号，与本地消耗视图形成双视图。
-async function loadQuotaAll() {
+async function loadQuotaAll(silent) {
   try {
     const r = await invoke('quota_all').catch(e => ({ error: String(e) }));
-    if (r && r.error) { toast('查询全部额度失败: ' + r.error); return; }
+    if (r && r.error) { if (!silent) toast('查询全部额度失败: ' + r.error); return; }
     renderQuotaAll(r.results || []);
     const s = r.summary || {};
     toast(`全部额度查询：成功 ${s.ok || 0} · 跳过 ${s.skipped || 0} · 失败 ${s.fail || 0}`);

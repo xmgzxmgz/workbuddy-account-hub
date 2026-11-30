@@ -23,8 +23,13 @@ const NotifyCenter = {
     arr.unshift({ t: Date.now(), msg, type });
     this.save(arr);
     this.render();
-    if (type === 'err') this.pinIssue(msg);
+    if (type === 'err') { this.pinIssue(msg); this.saveErr(arr.filter(x => x.type === 'err')); }
   },
+  // v0.7.4：err 独立持久通道（50 条上限）——不被"正在切换…"这类瞬时 info 挤出。
+  // 上轮锐评实锤：100 条混池里 err 45 条，一条"成功 1"能顶掉一条"RT 已失效"。
+  errKey: 'acc_hub_errors_v1',
+  errList() { try { return JSON.parse(localStorage.getItem(this.errKey)) || []; } catch { return []; } },
+  saveErr(arr) { try { localStorage.setItem(this.errKey, JSON.stringify(arr.slice(0, 50))); } catch {} },
   // ---- 待处理清单（v0.7.2）：错误通知不再一闪而过，钉住直到用户处理 ----
   issuesKey: 'acc_hub_issues_v1',
   issues() { try { return JSON.parse(localStorage.getItem(this.issuesKey)) || []; } catch { return []; } },
@@ -40,6 +45,11 @@ const NotifyCenter = {
   resolveIssue(key) {
     this.saveIssues(this.issues().map(x => x.key === key ? { ...x, resolved: true } : x));
     this.renderIssues();
+  },
+  toggleErrFilter() {
+    const el = $('notify-only-err');
+    if (el) el.classList.toggle('active');
+    this.render();
   },
   renderIssues() {
     const box = $('issues-list'); if (!box) return;
@@ -65,14 +75,23 @@ const NotifyCenter = {
   render() {
     const list = $('notify-list'); if (!list) return;
     const arr = this.list();
-    if (!arr.length) { list.innerHTML = '<div class="notify-empty">暂无消息</div>'; return; }
-    list.innerHTML = arr.map((it, i) => {
+    const errs = this.errList();
+    const onlyErr = $('notify-only-err')?.classList.contains('active');
+    const view = onlyErr ? errs : arr;
+    const head = errs.length
+      ? `<div style="padding:6px 10px;font-size:11px;border-bottom:1px solid var(--line);display:flex;gap:8px;">
+           <span id="notify-only-err" class="${onlyErr ? 'active' : ''}" style="cursor:pointer;color:${onlyErr ? 'var(--amber)' : 'var(--muted)'}" onclick="NotifyCenter.toggleErrFilter()">⚠ 仅看错误（${errs.length}）</span>
+         </div>` : '';
+    list.innerHTML = head + (view.length ? '' : '<div class="notify-empty">暂无消息</div>') + view.map((it, i) => {
       const time = new Date(it.t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
       const cls = 'notify-item' + (it.type === 'err' ? ' err' : it.type === 'ok' ? ' ok' : '');
       return `<div class="${cls}" onclick="showNotifyDetail(${i})"><div class="t">${time}</div><div class="m">${escapeHtml(it.msg)}</div></div>`;
     }).join('');
   }
 };
+// v0.7.4：消息中心"仅看错误"过滤
+function toggleNotifyErrFilter() { /* 由 NotifyCenter.toggleErrFilter 调 */ }
+
 function toggleNotify() {
   const d = $('notify-dropdown'); if (!d) return;
   const show = d.classList.toggle('show');
@@ -960,7 +979,14 @@ function showTab(tab) {
 bootLog('脚本末尾：bootBootstrap 已调用');
 
 showTab('account');
-if (toolsCfg().autoRefresh) { arTimer = setInterval(() => { runAutoRefresh(true); }, 30 * 60 * 1000); }
+// v0.7.3：自动续期守护已移 Rust 后台线程（autoRenew 开关），此处不再 setInterval。
+// v0.7.4：旧配置迁移 + 启动时拉一次 quota_all（喂趋势点 + 立即有数据，不等用户点按钮）。
+if (toolsCfg().autoRefresh !== undefined && toolsCfg().autoRenew === undefined) {
+  saveToolsCfg({ autoRenew: !!toolsCfg().autoRefresh });   // 迁移旧开关
+}
+// v0.7.4：启动 10s 后自动拉一次批量额度——趋势点不再依赖用户手动点按钮（稀疏性根源）
+setTimeout(() => { try { loadQuotaAll(true); } catch (e) {} }, 10000);
+
 // ===== B 方案：低频区块默认折叠（v0.6.27）=====
 // 首屏只保留核心（账户信息 / 签到 / 额度趋势 / 登录态健康），
 // 批量与长尾功能（全部账号*、宠物、AI 记忆、API、用量）默认收起，点击标题展开。
