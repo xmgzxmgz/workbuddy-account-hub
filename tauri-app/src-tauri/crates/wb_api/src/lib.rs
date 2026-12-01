@@ -155,7 +155,7 @@ pub fn auth_candidates() -> Vec<std::path::PathBuf> {
                 .join("workbuddy-desktop.info"),
         );
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy-ai")));
-    } else {
+    } else if cfg!(target_os = "macos") {
         let asp = std::path::Path::new(&home)
             .join("Library")
             .join("Application Support");
@@ -176,6 +176,45 @@ pub fn auth_candidates() -> Vec<std::path::PathBuf> {
         // 一层目录扫描兜底（无论数据目录具体叫什么）
         cands.extend(scan_auth_candidates(&asp));
         // 主目录 .workbuddy（国内版）与 .workbuddy-ai（海外版）数据落在 home 下的情形
+        cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy")));
+        cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy-ai")));
+    } else if cfg!(target_os = "linux") {
+        // Linux 两种安装形态（登录态均为明文 JSON，同 Windows 旧版，无需 at-rest 密钥）：
+        //  ① flatpak（com.tencent.WorkBuddy）：应用私有 XDG data 目录在
+        //     ~/.var/app/com.tencent.WorkBuddy/data/CodeBuddyExtension/Data/Public/auth/
+        //  ② 原生安装（deb/rpm/AppImage/tar）：按 XDG 惯例落 ~/.local/share 或 ~/.config
+        let xdg_data = std::env::var("XDG_DATA_HOME").ok().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| std::path::Path::new(&home).join(".local").join("share").to_string_lossy().into_owned());
+        let xdg_config = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| std::path::Path::new(&home).join(".config").to_string_lossy().into_owned());
+        // flatpak：硬编码候选 + 一层目录扫描兜底
+        let flatpak_data = std::path::Path::new(&home)
+            .join(".var").join("app").join("com.tencent.WorkBuddy").join("data");
+        for n in &["workbuddy-desktop.info", "Tencent-Cloud.coding-copilot.info"] {
+            cands.push(
+                flatpak_data
+                    .join("CodeBuddyExtension")
+                    .join("Data")
+                    .join("Public")
+                    .join("auth")
+                    .join(n),
+            );
+        }
+        cands.extend(scan_auth_candidates(&flatpak_data));
+        // 原生安装（deb/rpm/AppImage/tar）：官方客户端 productCredentials 硬编码
+        // `~/.local/share/CodeBuddyExtension/Data/Public/auth/`（app.asar 实锤）；
+        // 另加 XDG 环境变量与 config 目录扫描兜底（目录名随 productName 变化）。
+        cands.push(
+            std::path::Path::new(&xdg_data)
+                .join("CodeBuddyExtension")
+                .join("Data")
+                .join("Public")
+                .join("auth")
+                .join("workbuddy-desktop.info"),
+        );
+        cands.extend(scan_auth_candidates(std::path::Path::new(&xdg_data)));
+        cands.extend(scan_auth_candidates(std::path::Path::new(&xdg_config)));
+        // 与其他平台一致：home 直下数据目录兜底扫描
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy")));
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy-ai")));
     }
@@ -261,7 +300,7 @@ pub fn auth_path_report() -> Value {
     }
     let active = active_auth_file();
     json!({
-        "platform": if cfg!(target_os = "windows") { "windows" } else { "macos" },
+        "platform": if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
         "active": active.as_ref().map(|p| p.to_string_lossy().into_owned()),
         "candidates": rows,
         "seal_ready": at_rest_seal_ready(),
@@ -434,6 +473,14 @@ fn detect_running_exe() -> Option<std::path::PathBuf> {
                 if !s.is_empty() { return Some(std::path::PathBuf::from(s)); }
             }
             None
+        } else if cfg!(target_os = "linux") {
+            // Linux 官方 deb 主进程名 workbuddy（Exec=/opt/WorkBuddy/workbuddy）
+            let Ok(out) = std::process::Command::new("pgrep").args(["-x", "workbuddy"]).output() else { return None; };
+            let Some(pid) = String::from_utf8_lossy(&out.stdout).lines().next().map(|x| x.trim().to_string()) else { return None; };
+            if pid.is_empty() { return None; }
+            let out2 = std::process::Command::new("ps").args(["-p", &pid, "-o", "command="]).output().ok()?;
+            let s = String::from_utf8_lossy(&out2.stdout).trim().to_string();
+            if !s.is_empty() { Some(std::path::PathBuf::from(s)) } else { None }
         } else {
             None
         }
@@ -601,6 +648,11 @@ fn wb_exe_candidates() -> Vec<std::path::PathBuf> {
         }
     } else if cfg!(target_os = "macos") {
         push(Some(std::path::PathBuf::from("/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy")), &mut v);
+    } else if cfg!(target_os = "linux") {
+        // 原生安装（deb/rpm）：官方 .desktop 实锤 Exec=/opt/WorkBuddy/workbuddy
+        push(Some(std::path::PathBuf::from("/opt/WorkBuddy/workbuddy")), &mut v);
+        // flatpak 安装没有直接可执行文件（启动走 `flatpak run com.tencent.WorkBuddy`），
+        // 这里不塞伪路径，避免诊断面板出现永不存在项；env 面板的 bundle 探测另行处理。
     }
     // ④兜底：设置面板手选  ⑤兜底：环境变量（向后兼容）
     push(load_manual_exe(), &mut v);
@@ -634,6 +686,24 @@ pub fn wb_exe_diagnostics() -> Value {
 /// 启动器带完整性校验/激活门禁，且不再输出旧劫持协议的 stdout 握手 —— 必须先识别架构，
 /// 否则切换会表现为「劫持失败 + get_all 超时」，甚至触发官方 "cannot start safely" 弹窗。
 pub fn client_arch() -> Value {
+    if cfg!(target_os = "linux") {
+        // Linux：flatpak（无直接 exe，legacy_hijack/launcher 概念不适用）或原生单体二进制
+        let effective = wb_exe_candidates().into_iter().find(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned());
+        let root = if std::path::Path::new("/opt/WorkBuddy").is_dir() {
+            json!("/opt/WorkBuddy")
+        } else {
+            Value::Null
+        };
+        return json!({
+            "version": Value::Null,
+            "launcher": false,
+            "app_exe": effective.clone(),
+            "install_root": root,
+            "effective_exe": effective,
+            "legacy_hijack": false,
+        });
+    }
     if cfg!(windows) {
         let cands = wb_exe_candidates();
         let effective = cands.iter().find(|p| p.is_file()).cloned();
@@ -1066,7 +1136,13 @@ fn set_field_by_path(d: &mut Value, name: &str, val: String) -> bool {
 
 /// 诊断：返回候选登录态路径及其存在情况（供 macOS 找不到登录态时定位真实目录）
 pub fn auth_probe() -> Value {
-    let platform = if cfg!(target_os = "windows") { "windows" } else { "macos" };
+    let platform = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
     let home = std::env::var("HOME").unwrap_or_default();
     let mut probed = Vec::new();
     if cfg!(target_os = "windows") {
@@ -1078,7 +1154,7 @@ pub fn auth_probe() -> Value {
             .join("auth")
             .join("workbuddy-desktop.info");
         probed.push(json!({ "path": p.to_string_lossy(), "exists": p.exists() }));
-    } else {
+    } else if cfg!(target_os = "macos") {
         let asp = std::path::Path::new(&home)
             .join("Library")
             .join("Application Support");
@@ -1093,6 +1169,22 @@ pub fn auth_probe() -> Value {
         }
         for p in scan_auth_candidates(&asp) {
             probed.push(json!({ "path": p.to_string_lossy(), "exists": true, "via": "scan" }));
+        }
+    } else {
+        // Linux：flatpak 精确路径 + XDG 扫描
+        let flatpak_auth = std::path::Path::new(&home)
+            .join(".var").join("app").join("com.tencent.WorkBuddy").join("data")
+            .join("CodeBuddyExtension").join("Data").join("Public").join("auth")
+            .join("workbuddy-desktop.info");
+        probed.push(json!({ "path": flatpak_auth.to_string_lossy(), "exists": flatpak_auth.exists() }));
+        let xdg_data = std::env::var("XDG_DATA_HOME").ok().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| std::path::Path::new(&home).join(".local").join("share").to_string_lossy().into_owned());
+        let xdg_config = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| std::path::Path::new(&home).join(".config").to_string_lossy().into_owned());
+        for root in [std::path::PathBuf::from(&xdg_data), std::path::PathBuf::from(&xdg_config)] {
+            for p in scan_auth_candidates(&root) {
+                probed.push(json!({ "path": p.to_string_lossy(), "exists": true, "via": "scan" }));
+            }
         }
     }
     json!({
@@ -1241,6 +1333,11 @@ fn make_client() -> reqwest::blocking::Client {
         if let Ok(p) = reqwest::Proxy::all(&proxy_env) {
             builder = builder.proxy(p);
         }
+    }
+    // Linux：TLS 后端显式切 rustls（Cargo.toml 已按平台拆分依赖，此处显式声明更稳）
+    #[cfg(target_os = "linux")]
+    {
+        builder = builder.use_rustls_tls();
     }
     builder.build().unwrap_or_else(|_| reqwest::blocking::Client::new())
 }
@@ -1825,6 +1922,12 @@ fn app_cache_dir() -> std::path::PathBuf {
     if cfg!(target_os = "windows") {
         std::path::Path::new(&std::env::var("APPDATA").unwrap_or_default())
             .join("WorkBuddy Account Hub").join("cache")
+    } else if cfg!(target_os = "linux") {
+        // Linux 按 XDG 惯例落 ~/.cache（XDG_CACHE_HOME 可覆盖），不用 macOS 的 Library 布局
+        let base = std::env::var("XDG_CACHE_HOME").ok().filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(&std::env::var("HOME").unwrap_or_default()).join(".cache"));
+        base.join("WorkBuddy Account Hub").join("cache")
     } else {
         std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
             .join("Library").join("Application Support").join("WorkBuddy Account Hub").join("cache")
@@ -2415,6 +2518,15 @@ fn app_bundle_path() -> Option<std::path::PathBuf> {
             format!("{}\\WorkBuddy\\WorkBuddy.exe", local),
         ];
         candidates.iter().map(std::path::PathBuf::from).find(|p| p.exists())
+    } else if cfg!(target_os = "linux") {
+        // flatpak：应用文件在 ~/.var/app/com.tencent.WorkBuddy/ 下（files/ 目录）；
+        // 原生安装：/opt/WorkBuddy（官方 deb 布局）。目录存在即认为已安装。
+        if let Ok(home) = std::env::var("HOME") {
+            let fp = std::path::Path::new(&home).join(".var/app/com.tencent.WorkBuddy/files");
+            if fp.is_dir() { return Some(fp); }
+        }
+        let opt = std::path::Path::new("/opt/WorkBuddy");
+        if opt.is_dir() { Some(opt.to_path_buf()) } else { None }
     } else {
         let p = std::path::Path::new("/Applications/WorkBuddy.app");
         if p.exists() { Some(p.to_path_buf()) } else { None }
@@ -2476,7 +2588,7 @@ fn app_env() -> Value {
     let bundle = app_bundle_path();
     let app_bundle_str = bundle.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "（未检测到安装路径）".into());
     let mut out = json!({
-        "platform": if cfg!(target_os = "windows") { "win32" } else { "darwin" },
+        "platform": if cfg!(target_os = "windows") { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" },
         "arch": std::env::consts::ARCH,
         "node": "—", // Tauri 不含 Node
         "appBundle": app_bundle_str,
