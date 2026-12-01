@@ -2715,6 +2715,120 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     }
 }
 
+/// Linux 登录态自动续期（Linux 适配）。
+///
+/// 背景：Linux 版 WorkBuddy 客户端**不回写登录态文件**——主认证走 session cookies，
+/// `workbuddy-desktop.info` 是首次登录的一次性产物。mac/win 上「客户端续签即重写文件」
+/// 的假设在这里不成立：文件里的 accessToken 会随时间过期，而官方接口一律 401
+/// （实测：文件 mtime 停在首次登录日，JWT 已过期数十天，客户端却正常运行）。
+///
+/// 策略：检测到 AT 过期且文件带 refreshToken 时，调官方刷新端点换新 token 并**原子写回**；
+/// 写回前先把旧文件备份进 vault history（复用既有布局与 MAX_BACKUPS 清理）。
+/// RT 轮换语义见 wb_api::refresh_tokens：成功即旧 RT 作废、新 RT 只在响应里 —— 必须立即落盘。
+///
+/// 仅限明文落盘形态（Linux 实测均为明文）；$wbEncrypted 信封形态不处理，交回客户端体系。
+/// 仅 Linux 调用：mac/win 客户端自己维护该文件，Hub 抢写会跟客户端打架。
+pub fn renew_current_auth_file() -> Value {
+    let Some(af) = wb_api::active_auth_file() else {
+        return json!({ "ok": false, "state": "no-auth-file", "message": "未找到登录态文件" });
+    };
+    let Ok(s) = std::fs::read_to_string(&af) else {
+        return json!({ "ok": false, "state": "read-failed", "message": "登录态文件不可读" });
+    };
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&s) else {
+        return json!({ "ok": false, "state": "parse-failed", "message": "登录态文件不是合法 JSON" });
+    };
+
+    // 密封形态（5.11+ Linux 客户端实测为 $wbEncrypted v1 信封）：走 mac 同款 at-rest 机器
+    // 解密 → 明文续期 → 重新密封写回。密钥来源见 tests/../extract 说明：
+    // ELECTRON_RUN_AS_NODE 跑官方客户端二进制，loggerGet() 取 atRestSecretKey 落
+    // ~/.workbuddy-account-hub/at-rest-key（非 Windows 分支的 key 文件约定）。
+    let sealed = doc.get("auth").and_then(|a| a.get("accessToken"))
+        .map(|t| t.is_object() && t.get("$wbEncrypted").is_some())
+        .unwrap_or(false);
+    if sealed {
+        if !wb_api::at_rest_seal_ready() {
+            return json!({ "ok": false, "state": "key-missing",
+                "message": "登录态是 $wbEncrypted 信封格式但缺少 at-rest 密钥：用 ELECTRON_RUN_AS_NODE=1 跑官方客户端二进制，从 loggerGet() 取 atRestSecretKey 写入 ~/.workbuddy-account-hub/at-rest-key（chmod 600）后重试" });
+        }
+        if !wb_api::decrypt_envelope_fields(&mut doc) {
+            return json!({ "ok": false, "state": "decrypt-failed",
+                "message": "信封解密失败（密钥与文件 keyId 不匹配或 AAD 校验失败）：确认密钥来自当前客户端 loggerGet()" });
+        }
+        // 解密成功 → 继续走明文路径；写回前重新 seal
+    }
+
+    // AT 还有效 → 直通返回（本函数在每次拉数据前都会被调，必须零网络开销）
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let expired = doc.get("auth").and_then(|a| a.get("accessToken"))
+        .and_then(|t| t.as_str())
+        .and_then(|t| wb_api::jwt_payload(t))
+        .and_then(|pl| pl.get("exp").and_then(|x| x.as_u64()))
+        .map(|exp| exp.saturating_mul(1000) <= now_ms)
+        .unwrap_or(false);
+    if !expired {
+        return json!({ "ok": true, "state": "valid", "sealed": sealed });
+    }
+
+    let Some(rt) = doc.get("auth").and_then(|a| a.get("refreshToken"))
+        .and_then(|t| t.as_str()).map(|x| x.to_string())
+        .filter(|x| !x.trim().is_empty())
+    else {
+        return json!({ "ok": false, "state": "relogin-required",
+            "message": "accessToken 已过期且登录态文件里没有 refreshToken：请在 WorkBuddy 客户端退出账号后重新登录，再回到中枢点「刷新全部」" });
+    };
+    let domain = doc.get("auth").and_then(|a| a.get("domain"))
+        .and_then(|x| x.as_str()).unwrap_or("www.workbuddy.cn").to_string();
+
+    let backup_ts = chrono_now();
+    match wb_api::refresh_tokens(&rt, &domain) {
+        Ok(data) => {
+            let new_at = data.get("accessToken").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if new_at.is_empty() {
+                return json!({ "ok": false, "state": "relogin-required",
+                    "message": "刷新响应缺少 accessToken：请在 WorkBuddy 客户端重新登录" });
+            }
+            // 备份旧文件（复用 vault history 布局 + MAX_BACKUPS 清理）
+            let key = current_account_key().unwrap_or_else(|| "unknown".into());
+            let hist = vault_dir().join(&key).join("history").join(&backup_ts);
+            if std::fs::create_dir_all(&hist).is_ok() {
+                let _ = std::fs::write(hist.join("auth.info"), &s);
+                cleanup_history(&vault_dir(), &key);
+            }
+            // 换入新 token。RT 轮换语义：成功即旧 RT 作废；若响应未带新 RT，保留旧值并如实标注
+            doc["auth"]["accessToken"] = json!(new_at);
+            let rt_renewed = data.get("refreshToken")
+                .and_then(|t| t.as_str()).map(|t| !t.is_empty()).unwrap_or(false);
+            if rt_renewed {
+                doc["auth"]["refreshToken"] = data.get("refreshToken").cloned().unwrap_or(Value::Null);
+            }
+            // 密封来源：写回前按 mac 同款流程重新封装敏感字段（明文来源保持明文）
+            if sealed {
+                let (n, fields) = wb_api::seal_sensitive_fields(&mut doc);
+                if n == 0 {
+                    return json!({ "ok": false, "state": "seal-failed",
+                        "message": format!("重新封装失败（字段: {:?}）——未写回，登录态保持原状", fields) });
+                }
+            }
+            if let Err(e) = write_atomic(&af, &doc.to_string()) {
+                return json!({ "ok": false, "state": "write-failed",
+                    "message": format!("新 token 落盘失败: {e} —— 请在 WorkBuddy 客户端重新登录") });
+            }
+            let days = wb_api::jwt_payload(&new_at)
+                .and_then(|pl| pl.get("exp").and_then(|x| x.as_u64()))
+                .map(|exp| (exp.saturating_mul(1000).saturating_sub(now_ms)) / 86_400_000);
+            json!({ "ok": true, "state": "renewed", "at_days_left": days,
+                "rt_renewed": rt_renewed,
+                "backup": hist.join("auth.info").to_string_lossy() })
+        }
+        Err(e) => json!({ "ok": false, "state": "relogin-required",
+            "message": format!("{e} —— Linux 客户端不回写登录态文件，请在 WorkBuddy 客户端退出账号后重新登录，再回到中枢点「刷新全部」") }),
+    }
+}
+
 /// 合并目标账号的登记表(entry_*.info)进当前 local_storage。
 ///
 /// 行为（保守合并，绝不破坏其他账号）：
