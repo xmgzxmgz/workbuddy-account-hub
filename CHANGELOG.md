@@ -7,6 +7,32 @@
 
 ---
 
+## v0.7.8（2026-12-01）— 🔍 可观测 + 契约自检（官方改结构早发现）
+
+**两项工程能力补齐**（思路来自 WorkBuddy Manager 的 request_logs 与 DeepSeek 的能力探测）
+
+**1）结构化事件日志** `vault/events.jsonl`
+此前「账号怎么了」只能现场跑测试——结论用完即弃。现在每次 `switch` / `probe` 落一行
+`{ts, op, key, ok, http, ms, err}`，可统计「这个账号一周失败几次」「切换平均耗时」。
+超过 5000 行自动滚动保留 2000。健康 tab 新增事件列表（点刷新加载）。
+
+**2）契约自检** `contract_check()`
+官方一年加了四个机制（spaces 归并 5.11.2 / accounts 数组 / observation.json / 双层启动 5.12+），
+Hub 全是**事后追**——等用户切号掉登录才发现，太晚。
+
+自检不看版本号，只断言「我们依赖的结构还在」：
+- auth.info 五个必需字段（accessToken/refreshToken/expiresAt×2/account.uid）
+- workbuddy.db 的 `sessions.user_id` 列、automations/spaces 表
+- 客户端启动架构（双层是否定位到 app.exe）
+- observation.json 是否存在（新机制预警）
+
+启动 12 秒后自动跑一次，**有问题直接进待处理清单**（不打断使用）。
+官方下次改结构 → 你开机就看到红点，而不是某天切号突然掉登录。
+
+- bump 0.7.7 → 0.7.8
+
+---
+
 ## v0.7.7（2026-12-01）— 📦 备份瘦身 58%（稀疏复制 + 内容寻址去重）
 
 **实测发现：备份里 96% 是可再生数据。**

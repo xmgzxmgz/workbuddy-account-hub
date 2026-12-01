@@ -1244,6 +1244,7 @@ pub fn switch_account_full(
     allow_unverified_write: bool,
     migrate_sessions: bool,
 ) -> Result<SwitchResult, String> {
+    let t_switch_start = now_ms();
     // ===== 安全阀（v0.6.34，issue #8）=====
     // 官方 5.12+ 改成「.NET 启动器 + versions/<ver>/WorkBuddy-app.exe」双层架构：
     // 启动器带完整性校验/激活门禁，失败会弹 "cannot start safely"，且不再输出旧劫持协议
@@ -1425,6 +1426,7 @@ pub fn switch_account_full(
 
     // 切换后由前端在确认 WorkBuddy 无任务运行后，调用 restart_workbuddy 重启 WorkBuddy 生效
     // （不是重启中枢——中枢重启会丢当前界面状态，且 WorkBuddy 自身需以新登录态重启）。
+    log_event(vault, "switch", key, true, None, now_ms().saturating_sub(t_switch_start), "");
     Ok(SwitchResult {
         restart_required: true,
         restart_workbuddy: true,
@@ -1693,6 +1695,134 @@ pub fn preflight_accounts(vault: &Path) -> Vec<Value> {
 }
 
 // ============================================================
+// 契约自检（v0.7.8）
+//
+// 官方一年加了三个新机制，Hub 全是事后追：spaces 归并(5.11.2)、accounts 数组(5.11.x)、
+// observation.json(5.11.x)、双层启动(5.12+)。等到用户切号掉登录才发现，太晚。
+//
+// 契约自检的思路：不判断版本号，而是断言"我们依赖的结构还在"。
+// 官方改结构 → 启动就报警，而不是运行时炸。每天/每次启动跑一次，几乎零成本。
+// ============================================================
+pub fn contract_check(vault: &Path) -> Value {
+    let mut issues: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+
+    // 1) 登录态文件必需字段
+    if let Some(af) = auth_file() {
+        match std::fs::read_to_string(&af).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            Some(v) => {
+                for (path, label) in [
+                    ("/auth/accessToken", "accessToken"),
+                    ("/auth/refreshToken", "refreshToken"),
+                    ("/auth/expiresAt", "expiresAt"),
+                    ("/auth/refreshExpiresAt", "refreshExpiresAt"),
+                    ("/account/uid", "account.uid"),
+                ] {
+                    if v.pointer(path).is_none() {
+                        issues.push(format!("auth.info 缺少字段 {label}（{path}）"));
+                    }
+                }
+                if v.get("accounts").is_some() || v.get("allAccounts").is_some() {
+                    notes.push("官方已启用多账号数组（accounts/allAccounts）".into());
+                }
+            }
+            None => issues.push("当前登录态文件解析失败或不存在".into()),
+        }
+    } else {
+        issues.push("定位不到登录态文件".into());
+    }
+
+    // 2) observation.json（官方 5.11.x 新机制）
+    if let Some(dir) = wb_api::auth_candidates().iter().find(|p| p.exists()).and_then(|p| p.parent().map(|x| x.to_path_buf())) {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let has_obs = rd.flatten().any(|e| {
+                e.file_name().to_str().map(|s| s.starts_with("workbuddy-desktop.info.") && s.ends_with(".observation.json")).unwrap_or(false)
+            });
+            if has_obs { notes.push("存在 observation.json（切换时应删除以免 identity 冲突）".into()); }
+        }
+    }
+
+    // 3) 会话库关键结构
+    if let Some(db) = workbuddy_db_path() {
+        match rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(c) => {
+                let has = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0;
+                if !has("SELECT COUNT(*) FROM pragma_table_info('sessions') WHERE name='user_id'") {
+                    issues.push("sessions 表缺少 user_id 列（会话归属迁移会失效）".into());
+                }
+                if !has("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='automations'") {
+                    notes.push("automations 表不存在（官方可能改名）".into());
+                }
+                if !has("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='spaces'") {
+                    notes.push("spaces 表不存在（分组修复不适用）".into());
+                }
+            }
+            Err(e) => issues.push(format!("会话库只读打开失败: {e}")),
+        }
+    } else {
+        issues.push("定位不到 workbuddy.db".into());
+    }
+
+    // 4) 客户端启动架构
+    let arch = wb_api::client_arch();
+    let ver = arch.get("version").and_then(|x| x.as_str()).unwrap_or("?");
+    let is_launcher = arch.get("launcher").and_then(|x| x.as_bool()).unwrap_or(false);
+    let has_exe = arch.get("app_exe").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false);
+    if is_launcher && !has_exe {
+        issues.push(format!("客户端 {ver} 为双层架构但未定位 app.exe（切换会被拒绝）"));
+    } else if is_launcher {
+        notes.push(format!("客户端 {ver} 双层架构，已定位 app.exe"));
+    }
+
+    json!({ "ok": issues.is_empty(), "version": ver, "issues": issues, "notes": notes,
+            "vault": vault.to_string_lossy() })
+}
+
+// ============================================================
+// 结构化事件日志（v0.7.8，借鉴 WorkBuddy Manager 的 request_logs）
+//
+// 现在"账号怎么了"只能靠现场跑测试，因为结论不落盘、不可查。
+// 事件日志把每次 切换/探测/续期 记成一行 JSONL：可统计"这账号一周失败几次"、
+// "切换平均耗时"，比 localStorage 的 100 条滚动通知强得多。
+// 只追加不修改；超过 5000 行滚动截断（防止无限增长）。
+// ============================================================
+fn events_path(vault: &Path) -> std::path::PathBuf { vault.join("events.jsonl") }
+
+pub fn log_event(vault: &Path, op: &str, key: &str, ok: bool, http: Option<i64>, ms: u64, err: &str) {
+    let line = json!({
+        "ts": now_ms(),
+        "op": op,          // switch / probe / refresh / backup
+        "key": key,
+        "ok": ok,
+        "http": http,
+        "ms": ms,
+        "err": if err.is_empty() { Value::Null } else { json!(err.chars().take(200).collect::<String>()) },
+    });
+    let p = events_path(vault);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", line);
+    }
+}
+
+/// 读取最近 N 条事件（新的在前）。
+pub fn read_events(vault: &Path, limit: usize) -> Vec<Value> {
+    let Ok(txt) = std::fs::read_to_string(events_path(vault)) else { return Vec::new() };
+    let mut v: Vec<Value> = txt.lines().rev().take(limit)
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .collect();
+    // 超过 5000 行时压缩（保留最近 2000）——低频操作，启动时做一次即可
+    let total = txt.lines().count();
+    if total > 5000 {
+        let keep: Vec<String> = txt.lines().rev().take(2000).map(|s| s.to_string()).collect();
+        let body = keep.into_iter().rev().collect::<Vec<_>>().join("\n");
+        let _ = std::fs::write(events_path(vault), body + "\n");
+    }
+    v.truncate(limit);
+    v
+}
+
+// ============================================================
 // 账号状态机 + 熔断（v0.7.6，借鉴 WorkBuddy Manager 的 account_risk_events）
 //
 // Manager 的设计要点（值得学）：
@@ -1768,10 +1898,13 @@ fn guard_target(vault: &Path, key: &str) -> Result<(), String> {
         return Err(format!("TARGET_NO_LOGIN:{key}|该账号没有可用登录态快照，请先在官方客户端登录后回到 Hub 备份。"));
     };
     // 现场探测（一次只读请求，不轮换 token）
+    let t0 = now_ms();
     let pf = wb_api::preflight_login(&login);
     record_probe(vault, key, &pf);
     let st = pf.get("state").and_then(|x| x.as_str()).unwrap_or("unknown");
     let http = pf.get("http_status").and_then(|x| x.as_i64()).unwrap_or(0);
+    log_event(vault, "probe", key, st == "ok" || st == "expiring", Some(http), now_ms() - t0,
+              if st == "ok" || st == "expiring" { "" } else { st });
     match st {
         "ok" | "expiring" => Ok(()),
         "revoked" => Err(format!(

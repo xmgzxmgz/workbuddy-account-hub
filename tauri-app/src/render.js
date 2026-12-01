@@ -1022,6 +1022,7 @@ if (toolsCfg().autoRefresh !== undefined && toolsCfg().autoRenew === undefined) 
 // v0.7.4：启动 10s 后自动拉一次批量额度——趋势点不再依赖用户手动点按钮（稀疏性根源）
 setTimeout(() => { try { loadQuotaAll(true); } catch (e) {} }, 10000);
 setTimeout(() => { try { loadAccountStates(); } catch (e) {} }, 3000);   // v0.7.6：侧栏拿真实登录态
+setTimeout(() => { try { runContractCheck(); } catch (e) {} }, 12000);   // v0.7.8：官方结构变化早发现
 
 // ===== B 方案：低频区块默认折叠（v0.6.27）=====
 // 首屏只保留核心（账户信息 / 签到 / 额度趋势 / 登录态健康），

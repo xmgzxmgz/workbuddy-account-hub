@@ -540,6 +540,18 @@ fn send_webhook(kind: String, url: String, title: String, body: String) -> Value
     api::send_webhook(&kind, &url, &title, &body)
 }
 
+/// v0.7.8：契约自检（官方结构变化早发现，不等到切号掉登录）
+#[tauri::command]
+fn contract_check() -> Value {
+    ops::contract_check(&ops::vault_dir())
+}
+
+/// v0.7.8：读取结构化事件日志（最近 N 条）。
+#[tauri::command]
+fn read_events(limit: Option<usize>) -> Value {
+    json!({ "events": ops::read_events(&ops::vault_dir(), limit.unwrap_or(100)) })
+}
+
 /// v0.7.7：存量备份瘦身（一次点击把 435MB 压到几十 MB）。
 #[tauri::command]
 fn slim_backups() -> Value {
@@ -1428,6 +1440,8 @@ pub fn run() {
             write_tools_json,
             account_states,
             slim_backups,
+            read_events,
+            contract_check,
             copy_sessions,
             start_gateway,
             stop_gateway,

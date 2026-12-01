@@ -257,6 +257,37 @@ function pfRender(rows) {
       + `<td>${act}</td></tr>`;
   }).join('');
 }
+// v0.7.8：契约自检——官方改结构时启动即报警，而不是等切号掉登录
+async function runContractCheck() {
+  const r = await invoke('contract_check').catch(e => null);
+  if (!r) return;
+  window.__contract = r;
+  if (r.issues && r.issues.length) {
+    NotifyCenter.push('⚠ Hub 契约自检发现 ' + r.issues.length + ' 个问题（官方客户端结构可能已变）：\n'
+      + r.issues.slice(0, 3).map(x => '✗ ' + x).join('\n')
+      + '\n详见 🩺 健康 tab', 'err');
+  }
+}
+
+// v0.7.8：事件日志（结构化，可查"这账号一周失败几次"）
+async function loadEvents() {
+  const box = $('events-list'); if (!box) return;
+  const r = await invoke('read_events', { limit: 60 }).catch(e => ({ error: String(e) }));
+  const evs = (r && r.events) || [];
+  if (!evs.length) { box.innerHTML = '<div class="empty">暂无事件</div>'; return; }
+  const f = t => new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  box.innerHTML = evs.map(e => {
+    const color = e.ok ? 'var(--green)' : 'var(--red)';
+    const mark = e.ok ? '✓' : '✗';
+    return `<div style="display:flex;gap:6px;padding:2px 0;border-bottom:1px solid var(--line);">
+      <span style="color:var(--muted);flex-shrink:0">${f(e.ts)}</span>
+      <span style="color:${color};flex-shrink:0">${mark}</span>
+      <span style="flex-shrink:0">${escapeHtml(e.op)}</span>
+      <span style="color:var(--muted);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(String(e.key||'').slice(0,12))}${e.http ? ' HTTP' + e.http : ''}${e.ms ? ' · ' + e.ms + 'ms' : ''}${e.err ? ' · ' + escapeHtml(e.err.slice(0,30)) : ''}</span>
+    </div>`;
+  }).join('');
+}
+
 // v0.7.7：手动瘦身（裁 db 日志表 + 删超 5 份的历史备份）
 async function slimBackups() {
   toast('正在瘦身备份…');
