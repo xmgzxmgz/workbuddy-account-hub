@@ -12,6 +12,32 @@
 
 ---
 
+## v0.7.13（2026-12-01）— 🔬 Linux 自建 runner 实测结论：跨境网络不可用
+
+**8.27 上把 self-hosted runner 完整搭起来了，但结论是「这个网络环境不支持」。**
+
+已完成的（资产全部保留，将来上 Gitea 内网 CI 可直接复用）：
+- runner 容器 `gha-hub`（`hub-builder:latest` 4.2G）
+- 环境：Rust 1.100.1 / Node 20.18.1 / webkit2gtk-4.1 / cmake / clang
+- 国内源全配：rust=清华 TUNA（rsproxy 的 rustup dist 会 504）、crates=清华、npm=npmmirror
+- 看门狗 cron（每 5 分钟检测掉线自动重启）
+
+**为什么放弃**
+| 实测项 | 结果 |
+|---|---|
+| 8.27 → github.com | 200 但 **2.5s**（跨境） |
+| 长连接稳定性 | **每几分钟断一次**，重启后 3 分钟又 offline |
+| job 派发 | runner offline → job 永远 `queued` |
+| 已修问题 | labels 大小写（`Linux`≠`linux`）、git insteadOf 劫持 https、cargo 残留占锁、cmake 缺失 |
+
+**GitHub 的 job 派发是长轮询**，2.5 秒延迟 + 间歇超时撑不住。这不是配置问题，是链路问题。
+
+**决定**：Linux 回到 GitHub hosted runner（public 免费、稳定）。
+真正的自建方案是 **Gitea + act_runner 全内网**（代码镜像同步过去），没有跨境长连接问题。
+8.27 的所有准备工作在那个方案下直接可用。
+
+---
+
 ## v0.7.11（2026-12-01）— 🏗 Linux 构建迁到自建 runner（8.27）
 
 **背景**：macOS 已改本地构建（`scripts/release-mac.sh`），这次把 Linux 也搬到内网机器。

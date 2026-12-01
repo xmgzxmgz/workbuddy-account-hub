@@ -24,29 +24,39 @@ jobs:
   #   · 本地 DMG 可以顺手做 codesign/notarize，CI 里做要维护证书 secret
   # Windows 仍在 CI（本地没有 Windows 环境）。
 
-  # ---------- linux（8.27 自建 runner）----------
-  # 2026-12-01 起 Linux 产物在 8.27（10.194.8.27, hub-builder）构建：
-  #   · 16C/62G 的机器，比 GitHub 的 4C 快得多
-  #   · 环境预装在 hub-builder 镜像里（Rust + Node + webkit2gtk），无冷启动
-  # 触发条件：仅在 tag push 时跑（PR 不占用自建机）
+  # ---------- linux ----------
+  # 2026-12-01 实测结论：8.27 自建 runner 在跨境网络下不可用 ——
+  # GitHub 的 job 派发依赖长轮询，该机房到 github.com 延迟 2.5s 且间歇超时，
+  # runner 每几分钟就掉线一次，job 永远 queued（实测 pod 重启后 3 分钟又 offline）。
+  # 已备好的资产（hub-builder 镜像、国内源配置）保留给将来的 Gitea 内网 CI；
+  # 在此之前 Linux 仍用 GitHub hosted runner（public 仓库免费）。
   build-linux:
-    # 只用自己的 hub 标签：GitHub 的 Linux/X64 默认标签是首字母大写，写小写匹配不上
-    runs-on: [self-hosted, hub]
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify toolchain
+      - name: Install Linux build deps
         run: |
-          rustc --version && cargo --version && node --version && npm --version
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libxdo-dev libsoup-3.0-dev cmake clang libclang-dev
 
-      # self-hosted runner 长期运行，上一次失败可能留下 cargo/rustc 占着 target 锁，
-      # 新 job 会卡在 "Blocking waiting for file lock" 直到超时。每轮先清干净。
-      - name: Kill stale build processes
-        run: |
-          pkill -9 -f 'cargo build' || true
-          pkill -9 -f 'rustc' || true
-          sleep 1
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: tauri-app/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./tauri-app/src-tauri
 
       - name: Build Linux bundles (deb + AppImage)
         run: |
