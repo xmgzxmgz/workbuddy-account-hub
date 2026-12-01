@@ -30,7 +30,8 @@ jobs:
   #   · 环境预装在 hub-builder 镜像里（Rust + Node + webkit2gtk），无冷启动
   # 触发条件：仅在 tag push 时跑（PR 不占用自建机）
   build-linux:
-    runs-on: [self-hosted, linux, x64, hub]
+    # 只用自己的 hub 标签：GitHub 的 Linux/X64 默认标签是首字母大写，写小写匹配不上
+    runs-on: [self-hosted, hub]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
