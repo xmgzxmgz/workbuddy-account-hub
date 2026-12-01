@@ -7,10 +7,19 @@ description = "WorkBuddy 官方接口网络层（读数本机登录态 + 额度/
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls" ] }
 chrono = "0.4"
 aes-gcm = "0.10"
 sha2 = "0.10"
 base64 = "0.22"
 # 字段信封加密需要密码学随机 nonce（GCM 下 nonce 复用会直接泄露明文）
 getrandom = "0.2"
+
+# TLS 后端按平台拆分：macOS/Windows 维持 default（native-tls = Secure Transport / SChannel）；
+# Linux 关闭 default features 走纯 rustls —— 否则 reqwest 默认拉 native-tls → openssl-sys，
+# Linux 构建必须装系统 libssl 且 deb/AppImage 需捆绑动态库，包体积与兼容性都差。功能集完全一致。
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls" ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# native-roots：读系统证书库（/etc/ssl/certs），企业代理自签 CA 场景与 native-tls 行为对齐
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls-native-roots" ] }
