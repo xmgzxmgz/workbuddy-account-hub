@@ -257,11 +257,23 @@ function pfRender(rows) {
       + `<td>${act}</td></tr>`;
   }).join('');
 }
+// v0.7.6：加载账号状态机（Rust 侧 account_state.json），供侧栏健康点使用
+async function loadAccountStates() {
+  try {
+    const r = await invoke('account_states');
+    if (r && typeof r === 'object') {
+      window.__accStates = r;
+      try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e) {}
+    }
+  } catch (e) { /* 老版本后端无此命令 */ }
+}
+
 async function loadPreflight() {
   toast('正在预检全部账号登录态…');
   const j = await invoke('preflight_accounts').catch(e => ({ ok: false, error: String(e) }));
   if (!j || !j.ok) { toast('预检失败: ' + ((j && j.error) || '未知错误')); return; }
   pfRender(j.accounts || []);
+  loadAccountStates();   // v0.7.6：预检结果已落盘，重新读状态机刷侧栏
   const s = j.summary || {};
   const bad = (s.revoked || 0) + (s.expired || 0);
   toast(`预检完成：正常 ${s.ok || 0} · 将过期 ${s.expiring || 0} · 需重登 ${bad}`);

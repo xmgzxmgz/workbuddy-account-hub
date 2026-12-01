@@ -9,7 +9,7 @@
 //! 切换设计参考 CC Switch：切换完成后返回 `restart_required=true`，
 //! 由前端提示用户"重启 WorkBuddy 使登录态生效"，不自动强杀后硬启。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
@@ -1114,6 +1114,11 @@ pub fn switch_account_full(
             "UNVERIFIED_WRITE:{ver}|客户端 {ver} 的新架构下，登录态写回路径尚未经过端到端验证。Hub 已自动备份当前登录态，但写回失败时该账号可能需要在客户端重新登录。是否继续？"
         ));
     }
+    // ===== 安全阀第三层（v0.7.6）：目标账号登录态体检 =====
+    // 真实事故：切到 token 已被服务端吊销的账号 → 客户端 401 → 直接掉登录。
+    // 状态机借鉴 WorkBuddy Manager 的 account_risk_events（失败计数 + 熔断 + 待复核）。
+    guard_target(vault, key)?;
+
     // ⚠️ 账号键 ≠ uid：key 用于 vault 路径（企业版是 `<uid>@<eid>`），
     // 而 workbuddy.db / local_storage 里存的始终是纯 uid。
     // v0.6.24 曾把 key 直接写进 sessions.user_id，会让客户端按 uid 查不到、对话整体消失。
@@ -1250,6 +1255,22 @@ pub fn switch_account_full(
     if was_running {
         let _ = launch_workbuddy();
     }
+    // v0.7.6：官方 5.11.x 新增 observation.json（{sessionId, identity, active}）。
+    // Hub 写回 auth.info 但不动它 → 客户端读到 identity 与登录态不符，可能判"登录异常"并强制登出。
+    // 安全做法：删掉旧文件，让客户端按新登录态重建（重建是官方自己的路径，最稳）。
+    if let Some(dir) = wb_api::auth_candidates().iter().find(|p| p.exists()).and_then(|p| p.parent().map(|x| x.to_path_buf())) {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let n = e.file_name();
+                if let Some(s) = n.to_str() {
+                    if s.starts_with("workbuddy-desktop.info.") && s.ends_with(".observation.json") {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+    }
+
     // 切换后由前端在确认 WorkBuddy 无任务运行后，调用 restart_workbuddy 重启 WorkBuddy 生效
     // （不是重启中枢——中枢重启会丢当前界面状态，且 WorkBuddy 自身需以新登录态重启）。
     Ok(SwitchResult {
@@ -1503,6 +1524,9 @@ pub fn preflight_accounts(vault: &Path) -> Vec<Value> {
         merged["region"] = json!(wb_api::region_of_domain(&login.domain));
         merged["domain"] = json!(login.domain);
         if let Value::Object(pf) = wb_api::preflight_login(&login) {
+            // v0.7.6：探测结果落盘（状态机 + 熔断计数）
+            let snap = Value::Object(pf.clone());
+            record_probe(vault, &a.key, &snap);
             for (k, v) in pf {
                 merged[k] = v;
             }
@@ -1514,6 +1538,115 @@ pub fn preflight_accounts(vault: &Path) -> Vec<Value> {
         }
     }
     out
+}
+
+// ============================================================
+// 账号状态机 + 熔断（v0.7.6，借鉴 WorkBuddy Manager 的 account_risk_events）
+//
+// Manager 的设计要点（值得学）：
+//   · failures / last_failure_at —— 连续失败计数，不是单次判定
+//   · pause_until —— 熔断窗口，避免反复糟蹋同一账号
+//   · needs_review —— 需人工复核，UI 不能静默略过
+//   · http_status —— 保留原始状态码，便于区分 401/403/限流
+// Hub 原本每次都现场 preflight，结论用完即弃：切换照样写回死 token，
+// 于是"切换 → 掉登录 → 重新登录 → 再切 → 再掉"。状态必须落盘。
+// ============================================================
+
+fn state_path(vault: &Path) -> std::path::PathBuf { vault.join("account_state.json") }
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AccountState {
+    pub state: String,          // ok / expiring / revoked / expired / no_login / unknown
+    pub http_status: Option<i64>,
+    pub failures: u32,          // 连续失败次数
+    pub last_verified: u64,     // 上次探测时间（毫秒）
+    pub last_failure_at: u64,
+    pub pause_until: u64,       // 熔断截止（毫秒），0=未熔断
+    pub needs_review: bool,     // 需人工复核
+}
+
+pub fn load_states(vault: &Path) -> std::collections::HashMap<String, AccountState> {
+    std::fs::read_to_string(state_path(vault))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_states(vault: &Path, m: &std::collections::HashMap<String, AccountState>) {
+    if let Ok(t) = serde_json::to_string_pretty(m) { let _ = std::fs::write(state_path(vault), t); }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// 记录一次探测结果。401/403 计入失败并触发熔断（3 次失败 → 暂停 30 分钟）。
+pub fn record_probe(vault: &Path, key: &str, pf: &Value) {
+    let mut m = load_states(vault);
+    let st = pf.get("state").and_then(|x| x.as_str()).unwrap_or("unknown").to_string();
+    let http = pf.get("http_status").and_then(|x| x.as_i64());
+    let e = m.entry(key.to_string()).or_default();
+    e.state = st.clone();
+    e.http_status = http;
+    e.last_verified = now_ms();
+    if st == "revoked" || st == "expired" || st == "no_login" {
+        e.failures = e.failures.saturating_add(1);
+        e.last_failure_at = now_ms();
+        e.needs_review = true;
+        if e.failures >= 3 {
+            // 熔断：30 分钟内不再自动尝试该账号
+            e.pause_until = now_ms() + 30 * 60 * 1000;
+        }
+    } else if st == "ok" {
+        e.failures = 0;
+        e.pause_until = 0;
+        e.needs_review = false;
+    }
+    save_states(vault, &m);
+}
+
+/// 公开体检入口：供测试与前端"预检单账号"复用。
+pub fn check_target_health(vault: &Path, key: &str) -> Result<(), String> { guard_target(vault, key) }
+
+/// 切换前的目标账号体检：返回 Err(错误前缀:说明) 表示不可切。
+/// 前缀供前端识别：TARGET_REVOKED / TARGET_PAUSED / TARGET_NO_LOGIN
+fn guard_target(vault: &Path, key: &str) -> Result<(), String> {
+    let snap_auth = vault.join(key).join("snapshot").join("auth.info");
+    let Some(login) = wb_api::login_from_file(&snap_auth) else {
+        return Err(format!("TARGET_NO_LOGIN:{key}|该账号没有可用登录态快照，请先在官方客户端登录后回到 Hub 备份。"));
+    };
+    // 现场探测（一次只读请求，不轮换 token）
+    let pf = wb_api::preflight_login(&login);
+    record_probe(vault, key, &pf);
+    let st = pf.get("state").and_then(|x| x.as_str()).unwrap_or("unknown");
+    let http = pf.get("http_status").and_then(|x| x.as_i64()).unwrap_or(0);
+    match st {
+        "ok" | "expiring" => Ok(()),
+        "revoked" => Err(format!(
+            "TARGET_REVOKED:{key}|目标账号的登录态已被服务端吊销（HTTP {http}）。\
+            切过去会直接掉登录。请在官方 WorkBuddy 客户端退出该账号并用它重新登录一次，\
+            之后回 Hub 点「备份当前」再切换。"
+        )),
+        "expired" => Err(format!(
+            "TARGET_REVOKED:{key}|目标账号的 accessToken 已本地过期，切过去无法使用。\
+            请在官方客户端重新登录该账号后再试。"
+        )),
+        _ => {
+            // 熔断检查兜底（本地过期但状态文件里已有连败记录）
+            let m = load_states(vault);
+            if let Some(e) = m.get(key) {
+                if e.pause_until > now_ms() {
+                    let mins = (e.pause_until - now_ms()) / 60000 + 1;
+                    return Err(format!(
+                        "TARGET_PAUSED:{key}|该账号连续失败 {} 次，已熔断 {} 分钟（防止进一步糟蹋登录态）。\
+                        请先在官方客户端确认该账号能正常登录。",
+                        e.failures, mins
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// 删除账号结果

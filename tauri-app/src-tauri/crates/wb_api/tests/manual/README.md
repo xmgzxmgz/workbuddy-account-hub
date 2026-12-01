@@ -1,11 +1,15 @@
-# 手动调试脚本（不在 CI 跑）
+# 手动调试脚本（已移回 tests/ 顶层）
 
-需要真实环境（登录态/网络/at-rest-key）。何时跑哪个见
-`crates/account_ops/tests/manual/README.md` 的对照表——两个目录的脚本覆盖同类症状。
+v0.7.6 修正：v0.7.0 曾把它们移进 `manual/` 子目录，但 **cargo 只识别 `tests/*.rs` 顶层文件**，
+子目录里的 `.rs` 不会被编译成 test target —— 等于手动脚本彻底跑不了。现已移回顶层并加
+`_manual` 后缀：
 
-wb_api 侧专属：
-- `mac_decrypt_real`：macOS 登录态字段解密（需 at-rest-key）
-- `region_real`：海外域名路由
-- `atrest_seal_roundtrip`：$wbEncrypted 封装→解包闭环
-- `probe_all_apis`：全部官方接口连通性（会真实发请求）
-- `probe_current_identity` / `diag_vault`：本机登录态/保险库诊断
+  - tests/mac_decrypt_real_manual.rs
+  - tests/region_real_manual.rs
+  - tests/probe_current_identity_manual.rs
+  - tests/diag_vault_manual.rs
+  - tests/client_arch_probe_manual.rs
+  - tests/probe_all_apis_manual.rs
+
+跑法：`cargo test -p wb_api --test <文件名去掉.rs> -- --ignored --nocapture`
+例：`cargo test -p wb_api --test preflight_real_manual -- --ignored --nocapture`

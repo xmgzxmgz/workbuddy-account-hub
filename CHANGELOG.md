@@ -7,6 +7,48 @@
 
 ---
 
+## v0.7.6（2026-12-01）— 🛡 切换不再掉登录态（借鉴 WorkBuddy Manager 的账号状态机）
+
+**用户报告：切换账号会自动掉登录态。**
+
+**根因（实测取证，非推测）**
+逐账号打只读接口验证 10 份快照：**4 份 HTTP 401 已被服务端吊销**（4c6af085 个人/企业、
+5995e421、eb2b8f26 企业），5 份 200 正常，2 份无快照。
+官方是单会话策略——任何一次重新登录都会吊销旧 session 的全部 token：
+
+    4c6af085 快照(11-07) sessionState = ef20e49d   ← 已死
+    4c6af085 当前(14:22) sessionState = aa6711c2   ← 重新登录过
+
+Hub 写回的是快照里的死 token → 客户端校验 401 → 直接掉登录。
+
+**借鉴 WorkBuddy Manager 的 `account_risk_events` 设计（本版核心）**
+Manager 把风控做成状态机而非一次性判定，四个字段值得学：
+`failures`（连续失败计数）/ `pause_until`（熔断窗口）/ `needs_review`（待复核）/ `http_status`。
+Hub 原本每次现场 preflight、结论用完即弃，所以切换照样写回死 token。
+
+落地为 `vault/account_state.json` + `guard_target()`：
+- **切换前体检目标账号**：现场探测一次（只读），401 直接拒绝并说明怎么修
+  （新错误前缀 `TARGET_REVOKED` / `TARGET_PAUSED` / `TARGET_NO_LOGIN`）
+- **连续 3 次失败 → 熔断 30 分钟**，期间拒绝自动尝试，避免反复糟蹋同一账号
+- **`needs_review` 标记** + 预检结果自动落盘（不再用完即弃）
+- 侧栏健康点改读状态机：吊销显示红点，熔断中显示剩余分钟数
+
+**同时修官方 5.11.x 新增机制**：`workbuddy-desktop.info.<hash>.observation.json`
+（`{sessionId, identity, active}`）——Hub 写回 auth.info 却不动它，客户端可能因 identity
+不符判"登录异常"。切换时删除该文件，让客户端按新登录态自行重建（走官方路径最稳）。
+
+**顺带修 v0.7.0 的错误整理**：`tests/manual/*.rs` 被 cargo 忽略（只认 tests/ 顶层），
+9 个手动脚本等于彻底失效。已移回顶层并加 `_manual` 后缀 —— CI 实跑测试 21 套件。
+
+**验证（真实数据）**
+- `4c6af085`（401）→ `check_target_health` 返回 TARGET_REVOKED ✓ 拒绝
+- `763ec1d8` 企业（200）→ 放行 ✓
+- 冒烟 8/8 + 递归哨兵 + switchTo 参数断言全绿
+
+- bump 0.7.5 → 0.7.6
+
+---
+
 ## v0.7.5（2026-12-01）— 🔥 严重回归修复：切换账号完全失效（栈溢出）
 
 **用户报告：升级后无法切换账号。**

@@ -571,6 +571,22 @@ async function switchTo(uid) {
       r = await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: migrate });
     } catch (e) {
       const msg = String(e);
+      // v0.7.6：切换前体检（借鉴 Manager 的 account_risk_events 熔断设计）
+      // TARGET_REVOKED / TARGET_PAUSED / TARGET_NO_LOGIN —— 明确拒绝，不写回死 token
+      if (msg.startsWith('TARGET_REVOKED:') || msg.startsWith('TARGET_PAUSED:') || msg.startsWith('TARGET_NO_LOGIN:')) {
+        const detail = msg.split('|').slice(1).join('|');
+        const kind = msg.split(':')[0];
+        const titleMap = {
+          TARGET_REVOKED: '目标账号登录态已失效 — 已拒绝切换',
+          TARGET_PAUSED: '目标账号已熔断 — 已拒绝切换',
+          TARGET_NO_LOGIN: '目标账号无登录态快照 — 已拒绝切换',
+        };
+        switchingUid = null;
+        try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e2) {}
+        await confirmModal(detail, titleMap[kind] || '已拒绝切换', '我知道了');
+        NotifyCenter.push('已阻止一次会掉登录态的切换：' + shortUid(uid) + ' 登录态无效', 'err');
+        return;
+      }
       // 5.12+ 双层架构：auth.info 写回路径未经验证 → 弹确认框，用户接受才带 allow 重试
       if (msg.startsWith('UNVERIFIED_WRITE:')) {
         const ver = msg.split(':')[1].split('|')[0];
@@ -669,10 +685,24 @@ function showAccountList(accs, cur) {
       : acctUidMask(a.uid);
     div.dataset.uid = k;
     div.title = k;
-    // v0.7.2 锐评修复：健康点——预检过的账号显示绿/黄/灰状态（数据源 window.__pfMap）
-    const pfState = (window.__pfMap || {})[(a.key || a.uid).split('@')[0]];
+    // v0.7.2：健康点；v0.7.6：优先用状态机（含熔断/待复核），其次预检缓存
+    const sk = a.key || a.uid;
+    const st = (window.__accStates || {})[sk];
+    const pfState = st ? st.state : (window.__pfMap || {})[(a.uid || '')];
+    const stateLabel = { ok: '正常', expiring: '将过期', revoked: '已被服务端吊销', expired: '已本地过期', no_login: '无登录态' };
+    let dotTitle = '';
+    if (st) {
+      dotTitle = '登录态：' + (stateLabel[st.state] || st.state);
+      if (st.failures) dotTitle += `（连续失败 ${st.failures} 次）`;
+      if (st.pause_until && st.pause_until > Date.now()) {
+        dotTitle += ` · 熔断中 ${Math.ceil((st.pause_until - Date.now()) / 60000)} 分钟`;
+      }
+    } else if (pfState) {
+      dotTitle = '登录态：' + (stateLabel[pfState] || pfState);
+    }
+    const paused = st && st.pause_until && st.pause_until > Date.now();
     const healthDot = pfState
-      ? `<span class="hdot h-${pfState}" title="登录态：${{ok:'正常',expiring:'将过期',revoked:'已吊销',expired:'已过期',error:'未知'}[pfState] || pfState}"></span>`
+      ? `<span class="hdot h-${paused ? 'revoked' : pfState}" title="${escapeHtml(dotTitle)}"></span>`
       : '';
     div.innerHTML = `
       <div class="dot">${initial}${healthDot}</div>
@@ -991,6 +1021,7 @@ if (toolsCfg().autoRefresh !== undefined && toolsCfg().autoRenew === undefined) 
 }
 // v0.7.4：启动 10s 后自动拉一次批量额度——趋势点不再依赖用户手动点按钮（稀疏性根源）
 setTimeout(() => { try { loadQuotaAll(true); } catch (e) {} }, 10000);
+setTimeout(() => { try { loadAccountStates(); } catch (e) {} }, 3000);   // v0.7.6：侧栏拿真实登录态
 
 // ===== B 方案：低频区块默认折叠（v0.6.27）=====
 // 首屏只保留核心（账户信息 / 签到 / 额度趋势 / 登录态健康），

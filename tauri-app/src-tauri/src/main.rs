@@ -540,6 +540,14 @@ fn send_webhook(kind: String, url: String, title: String, body: String) -> Value
     api::send_webhook(&kind, &url, &title, &body)
 }
 
+/// v0.7.6：读取账号状态机（state/http_status/failures/pause_until/needs_review）。
+/// 借鉴 WorkBuddy Manager 的 account_risk_events —— 状态必须落盘，否则切换照样写回死 token。
+#[tauri::command]
+fn account_states() -> Value {
+    let m = ops::load_states(&ops::vault_dir());
+    serde_json::to_value(m).unwrap_or(Value::Null)
+}
+
 /// v0.7.3：前端把 tools 配置写到 vault/tools.json，供续期守护线程读取。
 #[tauri::command]
 fn write_tools_json(cfg: String) -> Value {
@@ -1396,6 +1404,7 @@ pub fn run() {
             growth_task_claim,
             auto_refresh_sweep,
             write_tools_json,
+            account_states,
             copy_sessions,
             start_gateway,
             stop_gateway,
