@@ -25,17 +25,37 @@ done
 
 VER=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
 TAG="${TAG:-v$VER}"
-echo "▶ 本地构建 macOS $VER（tag=$TAG）"
+echo "▶ 本地构建 macOS ${VER}（tag=${TAG}）"
 
-echo "▶ 1/3 构建 dmg + app.tar.gz"
-./node_modules/.bin/tauri build --bundles dmg,app
+# 前置：清理上次打包失败残留的挂载点（hdiutil 挂载表被占满时 dmg 会直接失败）
+for v in /Volumes/WorkBuddy* /Volumes/dmg.*; do
+  [ -d "$v" ] && hdiutil detach "$v" -force >/dev/null 2>&1 || true
+done
 
-BUNDLE="src-tauri/target/release/bundle"
-DMG="$BUNDLE/dmg/WorkBuddy.Account.Hub_${VER}_aarch64.dmg"
-TGZ="$BUNDLE/macos/WorkBuddy Account Hub.app.tar.gz"
+echo "▶ 1/3 构建 .app（自带 dmg 打包器在本机常挂，改用 hdiutil 自查）"
+# 只要求 tauri 产出 .app —— bundle_dmg.sh（create-dmg fork）在本机反复失败：
+# 挂载表残留 + codesign/AppleScript 步骤都会让它 exit 1，而 hdiutil 一行就成。
+./node_modules/.bin/tauri build --bundles app
 
-[ -f "$DMG" ] || { echo "✗ 未找到 dmg: $DMG"; exit 1; }
-echo "  ✓ $(du -h "$DMG" | cut -f1)  $DMG"
+BUNDLE="src-tauri/target/release/bundle/macos/WorkBuddy Account Hub.app"
+[ -d "$BUNDLE" ] || { echo "✗ 未生成 .app"; exit 1; }
+
+OUTDIR="src-tauri/target/release/bundle/dist"
+mkdir -p "$OUTDIR"
+DMG="$OUTDIR/WorkBuddy.Account.Hub_${VER}_aarch64.dmg"
+TGZ="$OUTDIR/WorkBuddy.Account.Hub_aarch64.app.tar.gz"
+
+echo "▶ 打 dmg（hdiutil）"
+STAGE="$(mktemp -d)"
+cp -R "$BUNDLE" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname "WorkBuddy Account Hub" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null 2>&1
+rm -rf "$STAGE"
+[ -f "$DMG" ] || { echo "✗ dmg 生成失败"; exit 1; }
+
+echo "▶ 打 app.tar.gz（updater 用）"
+( cd "$(dirname "$BUNDLE")" && tar -czf "$OLDPWD/$TGZ" "WorkBuddy Account Hub.app" )
+echo "  ✓ dmg $(du -h "$DMG" | cut -f1) / tar.gz $(du -h "$TGZ" | cut -f1)"
 
 echo "▶ 2/3 补传到 Release $TAG"
 if gh release view "$TAG" >/dev/null 2>&1; then
@@ -53,7 +73,7 @@ if [ "$INSTALL" = "1" ]; then
   pkill -f "workbuddy-account-hub" 2>/dev/null || true
   sleep 2
   rm -rf "$DEST"
-  ditto "$BUNDLE/macos/WorkBuddy Account Hub.app" "$DEST"
+  ditto "$BUNDLE" "$DEST"
   echo "  ✓ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DEST/Contents/Info.plist")"
   open "$DEST"
 else
