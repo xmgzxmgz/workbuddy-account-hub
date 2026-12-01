@@ -1,0 +1,54 @@
+# Gitea Actions：8.27 自建 runner 上的多端构建
+# 触发：push / 手动。与 GitHub Actions 语法兼容，但不依赖境外服务。
+name: Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: hub-linux
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system deps
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf libssl-dev libxdo-dev libsoup-3.0-dev \
+            cmake clang libclang-dev pkg-config file curl xz-utils
+
+      - name: Install Rust (TUNA mirror)
+        run: |
+          export RUSTUP_DIST_SERVER=https://mirrors.tuna.tsinghua.edu.cn/rustup
+          export RUSTUP_UPDATE_ROOT=https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+
+      - name: Install Node 20 (npmmirror)
+        run: |
+          mkdir -p /opt/node
+          curl -fsSL https://registry.npmmirror.com/-/binary/node/v20.18.1/node-v20.18.1-linux-x64.tar.xz \
+            | tar -xJ --strip-components=1 -C /opt/node
+          echo "/opt/node/bin" >> $GITHUB_PATH
+
+      - name: Build Linux bundles
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          mkdir -p ~/.cargo
+          printf '[source.crates-io]\nreplace-with = "tuna"\n[source.tuna]\nregistry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"\n[net]\ngit-fetch-with-cli = true\n' > ~/.cargo/config.toml
+          cd tauri-app
+          npm config set registry https://registry.npmmirror.com
+          npm install --no-audit --no-fund
+          npx tauri build --bundles deb
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: tauri-app/src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
