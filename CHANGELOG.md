@@ -3,7 +3,44 @@
 所有版本均按语义化演进记录；日期为对应 tag 的提交日期。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，倒序排列。
 
-> 💡 每次发布由 GitHub Actions 自动构建双平台产物（macOS `.dmg`/`.app.tar.gz`，Windows `.exe`(NSIS) + 便携版 `.zip`），见 [Releases](https://github.com/xmgzxmgz/workbuddy-account-hub/releases)。
+> 💡 发布产物来源（2026-12-01 起）：
+> - **Windows**：GitHub Actions（`.exe` NSIS + 便携版 `.zip`）
+> - **Linux**：8.27 自建 runner（`.deb` + `.AppImage`）
+> - **macOS**：维护者本地构建后补传（`scripts/release-mac.sh`，`.dmg` + `.app.tar.gz`）
+>
+> 见 [Releases](https://github.com/xmgzxmgz/workbuddy-account-hub/releases)。
+
+---
+
+## v0.7.11（2026-12-01）— 🏗 Linux 构建迁到自建 runner（8.27）
+
+**背景**：macOS 已改本地构建（`scripts/release-mac.sh`），这次把 Linux 也搬到内网机器。
+
+**8.27（10.194.8.27）实测**：Ubuntu 22.04 / **32 核 AMD EPYC** / **62G 内存** /
+97G 系统盘 + 492G 数据盘（`/data` 剩 314G）。
+本身是 KVM 虚拟机且**无 `/dev/kvm`（嵌套虚拟化未开）→ Windows VM 方案不可行**，
+Windows 继续用 GitHub runner（本地没有 Windows 环境）。
+
+**落地**
+- GitHub Actions self-hosted runner `hub-builder`（容器 `gha-hub`，`--restart unless-stopped`）
+- 专用镜像 `hub-builder:latest`（4.2G）：Rust 1.100.1 + Node 20.18.1 + webkit2gtk-4.1 + patchelf
+- 跨境慢 → 全走国内源：apt 直连够快（3MB/s）/ rust 用**清华 TUNA**（rsproxy 的 rustup dist 会 504）
+  / crates 用 rsproxy sparse / npm 用 npmmirror
+- workflow 新增 `build-linux`：`runs-on: [self-hosted, linux, x64, hub]`，产出 deb + AppImage
+
+**为什么不换 Gitea**：代码仍在 GitHub，self-hosted runner 是官方支持、零迁移成本。
+Gitea + act_runner 适合「代码也要自托管」，需要时再上。
+
+**平台能力边界（诚实记录）**
+| 端 | 现状 |
+|---|---|
+| Linux | ✅ 8.27 自建（本版起） |
+| Windows | ✅ GitHub runner（8.27 无嵌套虚拟化，跑不了 Windows VM） |
+| macOS | ✅ 维护者本地 |
+| Android | ⏳ 8.27 已具备条件（SDK/NDK 待装），Tauri 2 支持 |
+| 鸿蒙 | ⚠️ Tauri 不支持，需 ArkTS 重写 UI，只能提供构建环境 |
+
+- bump 0.7.10 → 0.7.11
 
 ---
 
