@@ -40,6 +40,14 @@ jobs:
         run: |
           rustc --version && cargo --version && node --version && npm --version
 
+      # self-hosted runner 长期运行，上一次失败可能留下 cargo/rustc 占着 target 锁，
+      # 新 job 会卡在 "Blocking waiting for file lock" 直到超时。每轮先清干净。
+      - name: Kill stale build processes
+        run: |
+          pkill -9 -f 'cargo build' || true
+          pkill -9 -f 'rustc' || true
+          sleep 1
+
       - name: Build Linux bundles (deb + AppImage)
         run: |
           cd tauri-app
