@@ -262,6 +262,16 @@ async function runContractCheck() {
   const r = await invoke('contract_check').catch(e => null);
   if (!r) return;
   window.__contract = r;
+  // v0.7.8：结果常驻健康 tab（无问题也显示版本 + 官方新机制提示）
+  const box = $('contract-box');
+  if (box) {
+    const notes = (r.notes || []).map(x => `<div style="color:var(--muted)">· ${escapeHtml(x)}</div>`).join('');
+    const issues = (r.issues || []).map(x => `<div style="color:var(--red)">✗ ${escapeHtml(x)}</div>`).join('');
+    box.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:2px;">
+        <span>客户端 ${escapeHtml(r.version || '?')}</span>
+        <span style="color:${r.ok ? 'var(--green)' : 'var(--red)'}">${r.ok ? '✓ 结构契约正常' : '✗ 发现 ' + (r.issues||[]).length + ' 个问题'}</span>
+      </div>${notes}${issues}`;
+  }
   if (r.issues && r.issues.length) {
     NotifyCenter.push('⚠ Hub 契约自检发现 ' + r.issues.length + ' 个问题（官方客户端结构可能已变）：\n'
       + r.issues.slice(0, 3).map(x => '✗ ' + x).join('\n')

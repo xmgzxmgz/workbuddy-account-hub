@@ -604,9 +604,28 @@ async function switchTo(uid) {
       setTimeout(() => loadAll(), 1500);
     }
   } catch (e) {
+    const msg = String(e);
+    // v0.7.9：客户端没退干净是最常见的瞬时失败（退出要几秒）。
+    // 自动等 3 秒重试一次，仍失败才报错——避免用户手动关客户端再点。
+    if (/未能完全退出|not.*exit|still running/i.test(msg) && !window.__switchRetried) {
+      window.__switchRetried = true;
+      toast('WorkBuddy 尚未退出，3 秒后自动重试…');
+      try {
+        await new Promise(r => setTimeout(r, 3000));
+        const retry = await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: !!toolsCfg().migrateSessions });
+        window.__switchRetried = false;
+        if (retry) {
+          toast('已切换到 ' + shortUid(retry.uid) + ' ✅（自动重试成功）', 'ok');
+          NotifyCenter.push('切换 ' + shortUid(uid) + ' 首次失败（客户端未退净），自动重试成功', 'ok');
+          refreshAccounts(); setTimeout(() => loadAll(), 1500);
+          return;
+        }
+      } catch (e2) { window.__switchRetried = false; toast('重试仍失败: ' + e2, 'err'); return; }
+    }
     toast('切换失败: ' + e, 'err');
   } finally {
     switchingUid = null;
+    window.__switchRetried = false;
   }
 }
 
