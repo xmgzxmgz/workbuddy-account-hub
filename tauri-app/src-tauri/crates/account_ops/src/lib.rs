@@ -1647,11 +1647,41 @@ pub fn refresh_account(vault: &Path, uid: &str) -> Result<RefreshResult, String>
 ///   error     网络/风控等临时问题，可重试
 ///
 /// 账号之间串行 + 250ms 间隔，避免批量探测触发服务端风控。
+/// 取某账号的登录态：**当前账号优先用实况文件**（快照可能已被吊销），其余读快照。
+/// 真实事故：当前登录的 xmgz 显示"无法获取登录信息"——因为查额度读的是 11-07 的旧快照 token。
+pub fn login_for_account(vault: &Path, a: &AccountInfo) -> Option<wb_api::LoginInfo> {
+    if a.current {
+        if let Some(l) = wb_api::load_login() {
+            // 校验实况文件确实属于这个账号（防止切换瞬间读到别的号）
+            if l.uid == a.uid || l.uid.is_empty() {
+                return Some(l);
+            }
+        }
+    }
+    let snap = vault.join(&a.key).join("snapshot").join("auth.info");
+    wb_api::login_from_file(&snap)
+}
+
+/// 同步当前账号快照（v0.7.10）：当前登录态是唯一真相，快照跟着刷新。
+/// 否则「切走 → 再切回」会写回过期 token，直接掉登录（今天用户踩的就是这个）。
+/// 返回 true 表示做了同步。
+pub fn sync_current_snapshot(vault: &Path) -> bool {
+    let Some(cur_key) = current_account_key() else { return false };
+    let Some(live) = wb_api::load_login() else { return false };
+    let snap_auth = vault.join(&cur_key).join("snapshot").join("auth.info");
+    // 比对：快照 token 与实况不同才写（避免无谓 IO）
+    if let Some(old) = wb_api::login_from_file(&snap_auth) {
+        if old.token == live.token { return false; }
+    } else if !snap_auth.exists() {
+        return false;   // 没快照目录的账号不自动建，交给用户主动备份
+    }
+    snapshot_current(vault).is_ok()
+}
+
 pub fn preflight_accounts(vault: &Path) -> Vec<Value> {
     let accs = list_accounts(vault);
     let mut out = Vec::new();
     for (i, a) in accs.iter().enumerate() {
-        let snap_auth = vault.join(&a.key).join("snapshot").join("auth.info");
         let base = json!({
             "uid": a.uid,
             "key": a.key,
@@ -1661,7 +1691,7 @@ pub fn preflight_accounts(vault: &Path) -> Vec<Value> {
             "current": a.current,
             "has_snapshot": a.has_snapshot,
         });
-        let Some(login) = wb_api::login_from_file(&snap_auth) else {
+        let Some(login) = login_for_account(vault, a) else {
             let mut v = base;
             v["state"] = json!("no_login");
             v["label"] = json!("无可用登录态");
@@ -1893,8 +1923,12 @@ pub fn check_target_health(vault: &Path, key: &str) -> Result<(), String> { guar
 /// 切换前的目标账号体检：返回 Err(错误前缀:说明) 表示不可切。
 /// 前缀供前端识别：TARGET_REVOKED / TARGET_PAUSED / TARGET_NO_LOGIN
 fn guard_target(vault: &Path, key: &str) -> Result<(), String> {
-    let snap_auth = vault.join(key).join("snapshot").join("auth.info");
-    let Some(login) = wb_api::login_from_file(&snap_auth) else {
+    // v0.7.10：当前账号优先用实况文件（快照旧会导致自己的号被误判 revoked）
+    let accs = list_accounts(vault);
+    let target = accs.iter().find(|a| a.key == key);
+    let login = target.and_then(|a| login_for_account(vault, a))
+        .or_else(|| wb_api::login_from_file(&vault.join(key).join("snapshot").join("auth.info")));
+    let Some(login) = login else {
         return Err(format!("TARGET_NO_LOGIN:{key}|该账号没有可用登录态快照，请先在官方客户端登录后回到 Hub 备份。"));
     };
     // 现场探测（一次只读请求，不轮换 token）

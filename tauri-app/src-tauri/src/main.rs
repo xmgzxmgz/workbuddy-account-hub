@@ -809,7 +809,11 @@ async fn quota_all() -> Value {
                         s.spawn(move || {
                             // 成长系统仅个人版（实测 5.9.3）：企业形态自动改用同账号的
                             // 个人版快照 token；没有个人版快照则按登录态缺失跳过。
-                            let login = if form == "enterprise" {
+                            // v0.7.10：当前账号用实况文件（快照可能已被吊销 → 自己的号 401）
+                            let is_cur = ops::current_account_key().as_deref() == Some(key.as_str());
+                            let login = if is_cur {
+                                wb_api::load_login().or_else(|| account_login(vault, &key))
+                            } else if form == "enterprise" {
                                 account_login(vault, &uid_only)
                             } else {
                                 account_login(vault, &key)
@@ -1485,6 +1489,14 @@ pub fn run() {
         .setup(|app| {
             spawn_renew_guard(app.handle().clone());
             // v0.7.7：启动后台瘦身存量备份（一次性，幂等）
+            // v0.7.10：启动即同步当前账号快照——当前登录态是唯一真相，
+            // 快照跟着刷新，否则「切走 → 切回」写回过期 token 必掉登录。
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                if ops::sync_current_snapshot(&ops::vault_dir()) {
+                    eprintln!("[snapshot] 已用当前登录态刷新快照");
+                }
+            });
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(8));
                 let (n, saved) = ops::slim_existing_backups(&ops::vault_dir());
