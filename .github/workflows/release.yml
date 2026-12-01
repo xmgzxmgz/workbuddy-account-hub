@@ -24,6 +24,38 @@ jobs:
   #   · 本地 DMG 可以顺手做 codesign/notarize，CI 里做要维护证书 secret
   # Windows 仍在 CI（本地没有 Windows 环境）。
 
+  # ---------- linux（8.27 自建 runner）----------
+  # 2026-12-01 起 Linux 产物在 8.27（10.194.8.27, hub-builder）构建：
+  #   · 16C/62G 的机器，比 GitHub 的 4C 快得多
+  #   · 环境预装在 hub-builder 镜像里（Rust + Node + webkit2gtk），无冷启动
+  # 触发条件：仅在 tag push 时跑（PR 不占用自建机）
+  build-linux:
+    runs-on: [self-hosted, linux, x64, hub]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify toolchain
+        run: |
+          rustc --version && cargo --version && node --version && npm --version
+
+      - name: Build Linux bundles (deb + AppImage)
+        run: |
+          cd tauri-app
+          npm install --no-audit --no-fund
+          npx tauri build --bundles deb,appimage
+
+      - name: Attach Linux artifacts to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          D=tauri-app/src-tauri/target/release/bundle
+          ls -lh "$D/deb"/*.deb "$D/appimage"/*.AppImage 2>/dev/null || true
+          for f in "$D/deb"/*.deb "$D/appimage"/*.AppImage; do
+            [ -f "$f" ] && gh release upload "${GITHUB_REF_NAME}" "$f" --clobber
+          done
+
   # ---------- windows ----------
   build-windows:
     runs-on: windows-latest
@@ -88,11 +120,11 @@ jobs:
   # 两个平台都会去调 updateRelease，谁后跑谁说了算 —— 结果就是正文被空串覆盖，
   # 这正是此前 30+ 个版本正文全空的成因。所以正文只在一个地方写，且写在最后。
   finalize-release:
-    needs: [build-windows]
+    needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # 即使某个平台的构建失败，也要把正文写上并提示，别留下空 release
-    if: always() && needs.build-windows.result != 'cancelled'
+    if: always() && needs.build-windows.result != 'cancelled' && needs.build-linux.result != 'cancelled'
     steps:
       - uses: actions/checkout@v4
 
