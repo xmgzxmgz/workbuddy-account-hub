@@ -59,6 +59,12 @@ jobs:
           workspaces: ./tauri-app/src-tauri
 
       - name: Build Linux bundles (deb + AppImage)
+        # leveldb-sys 的 CMake 会检测到 clang 存在并加 -Wthread-safety，
+        # 但实际编译器用的是 gcc（/usr/bin/c++）→ c++: unrecognized option。
+        # 显式指定 CC/CXX 为 clang，让选项和编译器一致。
+        env:
+          CC: clang
+          CXX: clang++
         run: |
           cd tauri-app
           npm install --no-audit --no-fund
