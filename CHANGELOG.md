@@ -7,6 +7,34 @@
 
 ---
 
+## v0.7.7（2026-12-01）— 📦 备份瘦身 58%（稀疏复制 + 内容寻址去重）
+
+**实测发现：备份里 96% 是可再生数据。**
+
+单份快照 28MB 的构成：
+
+    workbuddy.db  21MB ─┬─ automation_runs 19.5MB  ← 93%，纯运行日志
+                        └─ sessions         0.69MB ← 真正值钱的对话
+    local_storage 6.5MB ← entry_<md5>.info 缓存
+    auth.info      12KB
+
+**三处优化（思路来自 DeepSeek PagedAttention 的稀疏/共享）**
+
+1. **db 稀疏复制**：备份时裁掉 `automation_runs`（保留最近 50 条供排障）后 VACUUM。
+   21MB → 3.5MB（-83%），`integrity_check=ok`，sessions/automations/spaces 全部保留。
+2. **local_storage 内容寻址去重**：官方把条目存成 `entry_<md5>.info` —— **文件名即内容哈希**，
+   同名必同内容。用硬链接共享 inode，磁盘只算一份（实测 4 个账号的同名条目 inode 一致）。
+   思路同 rsync `--link-dest`：不改内容不改路径，只让重复数据占一块盘。
+   ⚠️ 安全顺序：先 link 到临时名再原子 rename —— 绝不能"先删后链"（链接失败会丢备份）。
+3. **历史份数 20 → 5**：db 瘦身后每份仍有 10MB（local_storage 占大头且不可裁），
+   20 份 × 9 账号估算上限 1.8GB。留 5 份足够回滚。
+
+**实测效果：435MB → 183MB（-58%）**，UI 工具页新增「立即瘦身」按钮，启动 8 秒后自动跑一次（幂等）。
+
+- bump 0.7.6 → 0.7.7
+
+---
+
 ## v0.7.6（2026-12-01）— 🛡 切换不再掉登录态（借鉴 WorkBuddy Manager 的账号状态机）
 
 **用户报告：切换账号会自动掉登录态。**

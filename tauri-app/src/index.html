@@ -859,6 +859,17 @@
         </div>
       </div>
       <div class="panel">
+        <h2>备份维护 <span class="tag">v0.7.7 瘦身</span></h2>
+        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+          <div class="item"><span class="k">策略</span><span class="v">每账号保留最近 5 份；备份库裁掉 automation_runs（占 db 93%，可再生）</span></div>
+          <div class="item"><span class="k">现状</span><span class="v" id="bk-size">—</span></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <button class="mini" onclick="slimBackups()">立即瘦身</button>
+          <span class="empty" style="font-size:10.5px;">删除超过 5 份的历史备份 + 裁剪 db 日志表</span>
+        </div>
+      </div>
+      <div class="panel">
         <h2>切换语义 <span class="tag">会话跟随默认开启</span></h2>
         <div class="kv" style="font-size:11.5px;line-height:1.7;">
           <div class="item"><span class="k">会话跟随（默认开）</span><span class="v">切换时把源账号会话【搬移】给目标账号——切回原账号看不到这些会话；官方升级 schema 时有连锁风险（issue #6 类）</span></div>

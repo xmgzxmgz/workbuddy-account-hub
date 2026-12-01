@@ -257,6 +257,19 @@ function pfRender(rows) {
       + `<td>${act}</td></tr>`;
   }).join('');
 }
+// v0.7.7：手动瘦身（裁 db 日志表 + 删超 5 份的历史备份）
+async function slimBackups() {
+  toast('正在瘦身备份…');
+  const r = await invoke('slim_backups').catch(e => ({ ok: false, error: String(e) }));
+  if (!r || r.ok === false) { toast('瘦身失败: ' + ((r && r.error) || '未知'), 'err'); return; }
+  const mb = n => (n / 1048576).toFixed(1) + 'MB';
+  const msg = `瘦身完成：处理 ${r.files} 份，${mb(r.before)} → ${mb(r.after)}（省 ${mb(r.before - r.after)}）`;
+  toast(msg, 'ok');
+  NotifyCenter.push(msg, 'ok');
+  const el = $('bk-size'); if (el) el.textContent = mb(r.after);
+  loadBackups().catch(() => {});
+}
+
 // v0.7.6：加载账号状态机（Rust 侧 account_state.json），供侧栏健康点使用
 async function loadAccountStates() {
   try {

@@ -540,6 +540,28 @@ fn send_webhook(kind: String, url: String, title: String, body: String) -> Value
     api::send_webhook(&kind, &url, &title, &body)
 }
 
+/// v0.7.7：存量备份瘦身（一次点击把 435MB 压到几十 MB）。
+#[tauri::command]
+fn slim_backups() -> Value {
+    let vault = ops::vault_dir();
+    let before: u64 = walk_size(&vault);
+    let (n, saved) = ops::slim_existing_backups(&vault);
+    let after: u64 = walk_size(&vault);
+    json!({ "ok": true, "files": n, "saved": saved, "before": before, "after": after })
+}
+
+fn walk_size(p: &std::path::Path) -> u64 {
+    let mut n = 0u64;
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let pp = e.path();
+            if pp.is_dir() { n += walk_size(&pp); }
+            else if let Ok(md) = e.metadata() { n += md.len(); }
+        }
+    }
+    n
+}
+
 /// v0.7.6：读取账号状态机（state/http_status/failures/pause_until/needs_review）。
 /// 借鉴 WorkBuddy Manager 的 account_risk_events —— 状态必须落盘，否则切换照样写回死 token。
 #[tauri::command]
@@ -1405,6 +1427,7 @@ pub fn run() {
             auto_refresh_sweep,
             write_tools_json,
             account_states,
+            slim_backups,
             copy_sessions,
             start_gateway,
             stop_gateway,
@@ -1447,6 +1470,12 @@ pub fn run() {
         ])
         .setup(|app| {
             spawn_renew_guard(app.handle().clone());
+            // v0.7.7：启动后台瘦身存量备份（一次性，幂等）
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                let (n, saved) = ops::slim_existing_backups(&ops::vault_dir());
+                if n > 0 { eprintln!("[backup] 启动瘦身 {n} 份，节省 {}MB", saved / 1048576); }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

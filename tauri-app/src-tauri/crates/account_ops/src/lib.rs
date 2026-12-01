@@ -464,7 +464,10 @@ fn cleanup_vault_total(vault: &Path) -> usize {
 /// 在 `list_accounts` 里顺带触发，幂等、失败静默（清理失败不影响功能）。
 pub fn cleanup_vault(vault: &Path) {
     cleanup_vault_total(vault);   // v0.7.2：先做全局总量清理
-    const KEEP: usize = 20;
+    // v0.7.7：20 份太宽松。db 瘦身后每份仍有 10MB（local_storage 占大头且不能裁），
+    // 20 份 × 9 账号 ≈ 1.8GB 上限。降到 5 份与 MAX_BACKUPS 对齐——
+    // 历史备份的价值在"最近几次出问题能回滚"，留 5 份足够，旧的不再有用。
+    const KEEP: usize = 5;
     const TRASH_MAX_AGE_MS: u128 = 30 * 24 * 3600 * 1000;
     let Ok(rd) = std::fs::read_dir(vault) else { return; };
     for e in rd.flatten() {
@@ -660,6 +663,148 @@ fn dir_size(p: &Path) -> u64 {
     total
 }
 
+// ============================================================
+// 备份瘦身（v0.7.7）
+//
+// 实测构成（单账号单份快照 28MB）：
+//   workbuddy.db  21MB ─┬─ automation_runs 19.5MB  ← 93%，纯运行日志，可再生
+//                       └─ sessions         0.69MB ← 真正值钱的对话
+//   local_storage 6.5MB ← entry_*.info 缓存
+//   auth.info      12KB
+//
+// 借鉴 DeepSeek PagedAttention 的稀疏思想：不整份复制，只保"丢了不可恢复"的数据。
+// automation_runs 保留最近 KEEP_RUNS 条（排障够用），其余 VACUUM 掉。
+// ============================================================
+const KEEP_AUTOMATION_RUNS: i64 = 50;
+
+/// 就地瘦身一份已复制的 workbuddy.db：裁剪 automation_runs 并 VACUUM。
+/// 失败不阻断备份（宁可多占空间也不能丢备份）。
+fn slim_backup_db(db_path: &Path) -> (u64, u64) {
+    let before = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let conn = match rusqlite::Connection::open(db_path) {
+        Ok(c) => c,
+        Err(_) => return (before, before),
+    };
+    // 表不存在（不同官方版本）也要继续
+    let _ = conn.execute(
+        &format!(
+            // 真实主键是 thread_id（不是 id），按 updated_at 保留最近 N 条
+            "DELETE FROM automation_runs WHERE thread_id NOT IN \
+             (SELECT thread_id FROM automation_runs ORDER BY updated_at DESC LIMIT {KEEP_AUTOMATION_RUNS})"
+        ),
+        [],
+    );
+    // WAL 模式下 VACUUM 能真正回收页
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    drop(conn);
+    // 用 VACUUM INTO 重写到临时文件再替换：比就地 VACUUM 更稳（不依赖 journal）
+    let tmp = db_path.with_extension("db.slim");
+    let conn2 = match rusqlite::Connection::open(db_path) {
+        Ok(c) => c,
+        Err(_) => return (before, before),
+    };
+    let vacuum_sql = format!("VACUUM INTO '{}'", tmp.to_string_lossy().replace('\'', "''"));
+    if conn2.execute_batch(&vacuum_sql).is_ok() {
+        drop(conn2);
+        if std::fs::rename(&tmp, db_path).is_ok() {
+            let after = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(before);
+            return (before, after);
+        }
+    } else {
+        drop(conn2);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let after = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(before);
+    (before, after)
+}
+
+/// 存量瘦身（v0.7.7）：把 vault 里已存在的所有备份 db 裁一遍。
+/// 幂等——已瘦身的文件第二次几乎不耗时（DELETE 0 行 + VACUUM 跳过小文件）。
+/// 返回 (处理数, 节省字节)。
+pub fn slim_existing_backups(vault: &Path) -> (usize, u64) {
+    let mut n = 0usize;
+    let mut saved = 0u64;
+    let Ok(rd) = std::fs::read_dir(vault) else { return (0, 0) };
+    for e in rd.flatten() {
+        let acc = e.path();
+        if !acc.is_dir() { continue; }
+        // snapshot 与 history 两个位置都扫
+        let mut dbs = vec![acc.join("snapshot").join("workbuddy.db")];
+        if let Ok(hrd) = std::fs::read_dir(acc.join("history")) {
+            for h in hrd.flatten() {
+                dbs.push(h.path().join("workbuddy.db"));
+            }
+        }
+        for db in dbs {
+            if !db.exists() { continue; }
+            // 小于 4MB 的没必要（可能已经瘦过）
+            let sz = std::fs::metadata(&db).map(|m| m.len()).unwrap_or(0);
+            if sz < 4 * 1024 * 1024 { continue; }
+            let (b, a) = slim_backup_db(&db);
+            if a < b { n += 1; saved += b - a; }
+        }
+    }
+    // 顺带把 local_storage 去重（硬链接共享重复条目）
+    let (linked, dsave) = dedupe_local_storage(vault);
+    if linked > 0 { eprintln!("[backup] local_storage 去重 {linked} 个，省 {}MB", dsave / 1048576); }
+    (n, saved + dsave)
+}
+
+/// local_storage 去重（v0.7.7）：官方把每个条目存成 `entry_<md5>.info`，
+/// **文件名即内容哈希** → 同名文件必然同内容。各账号快照里大量条目完全一致
+/// （UI 设置、公共资源），用硬链接共享 inode，磁盘只算一份。
+///
+/// 思路同 DeepSeek PagedAttention 的共享前缀 / rsync 的 --link-dest：
+/// 不改内容、不改路径，只让重复数据占一块盘。备份是只读的，硬链接安全。
+pub fn dedupe_local_storage(vault: &Path) -> (usize, u64) {
+    use std::collections::HashMap;
+    let mut seen: HashMap<String, std::path::PathBuf> = HashMap::new();
+    let mut linked = 0usize;
+    let mut saved = 0u64;
+
+    let Ok(rd) = std::fs::read_dir(vault) else { return (0, 0) };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for e in rd.flatten() {
+        let acc = e.path();
+        if !acc.is_dir() { continue; }
+        dirs.push(acc.join("snapshot").join("local_storage"));
+        if let Ok(hrd) = std::fs::read_dir(acc.join("history")) {
+            for h in hrd.flatten() { dirs.push(h.path().join("local_storage")); }
+        }
+    }
+    for dir in dirs {
+        let Ok(frd) = std::fs::read_dir(&dir) else { continue };
+        for f in frd.flatten() {
+            let p = f.path();
+            if !p.is_file() { continue; }
+            let Some(name) = p.file_name().and_then(|x| x.to_str()).map(|x| x.to_string()) else { continue };
+            // 只处理内容哈希命名的条目（entry_ / wb_entry_）；其它文件语义未知，跳过
+            if !(name.starts_with("entry_") || name.starts_with("wb_entry_")) { continue; }
+            if let Some(first) = seen.get(&name) {
+                let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if let (Ok(m1), Ok(m2)) = (std::fs::metadata(first), std::fs::metadata(&p)) {
+                        if m1.ino() == m2.ino() { continue; }   // 已去重（幂等）
+                    }
+                }
+                // 安全顺序：先建硬链接到临时名，再原子 rename 覆盖原文件。
+                // （若先删后链接，链接失败会直接丢文件 —— 备份数据不能冒这个险）
+                let tmp = p.with_extension("lnk");
+                if std::fs::hard_link(first, &tmp).is_ok() {
+                    if std::fs::rename(&tmp, &p).is_ok() { linked += 1; saved += sz; }
+                    else { let _ = std::fs::remove_file(&tmp); }
+                }
+            } else {
+                seen.insert(name, p);
+            }
+        }
+    }
+    (linked, saved)
+}
+
+
 /// 快照当前账号（local_storage + 登录态文件）到 vault/<uid>/history/<ts>/（多版本），
 /// 并同步更新 vault/<uid>/snapshot/ 作为切换源。支持自动清理只保留最近 MAX_BACKUPS 份。
 pub const MAX_BACKUPS: usize = 5;
@@ -671,7 +816,14 @@ fn take_snapshot_to(uid: &str, dest_root: &Path) -> Result<BackupMeta, String> {
     }
     // 同时备份会话数据库，切换时才能恢复/迁移目标账号的历史对话
     if let Some(db) = workbuddy_db_path() {
-        let _ = std::fs::copy(&db, dest_root.join("workbuddy.db"));
+        let dst = dest_root.join("workbuddy.db");
+        if std::fs::copy(&db, &dst).is_ok() {
+            // v0.7.7：裁掉 automation_runs（占 db 93%，可再生）
+            let (b, a) = slim_backup_db(&dst);
+            if a < b {
+                eprintln!("[backup] 瘦身 {uid}: {}MB → {}MB", b / 1048576, a / 1048576);
+            }
+        }
     }
     let mut auth_included = false;
     if let Some(af) = auth_file() {
