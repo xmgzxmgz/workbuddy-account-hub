@@ -23,6 +23,16 @@ html = html.replace(/<script src="([^"]+)"><\/script>/g, (m, src) => {
   return `<script>\n${js}\n</script>`;
 });
 html = html.replace('</body>', `<script>
+// v0.7.5：mock IPC —— 断言核心链路（switchTo 参数完整性），并兜住 Node 侧无法模拟的进程行为
+window.__calls = [];
+window.__TAURI__ = { core: { invoke: async (cmd, args) => {
+  window.__calls.push({ cmd, args });
+  if (cmd === 'get_all') return { ok: true, current_uid: 'AAA', login: { uid: 'AAA', nickname: '当前', type: 'ultimate' }, jwt: { remaining_days: 20 }, env: {}, registered_accounts: [], local_accounts: { accounts: [] } };
+  if (cmd === 'list_accounts') return [{ uid: 'AAA', key: 'AAA', nickname: '当前', has_snapshot: true }, { uid: 'BBB', key: 'BBB', nickname: '目标', has_snapshot: true }];
+  if (cmd === 'client_arch') return { version: '5.9.3', launcher: false };
+  if (cmd === 'switch_account') return { uid: args.uid, message: 'mock ok' };
+  return { ok: true };
+} } };
 // 同步立即执行：脚本位于 body 末尾，DOM 已就绪，不依赖 load/timeout（CI 虚拟时间下最稳）
 var __smokeDone = false;
 try { runSmoke(); } catch (e) {
@@ -49,10 +59,41 @@ function runSmoke() {
     vis[tab] = n;
   }
   out.push('TABS=' + JSON.stringify(vis));
+  // v0.7.5：递归哨兵——NotifyCenter.push 连推 20 次不得抛栈溢出
+  // （v0.7.2 的 updateBadge↔renderIssues 互递归会让这里 RangeError，整条 toast/切换链路瘫痪）
+  try {
+    for (let i = 0; i < 20; i++) NotifyCenter.push('递归哨兵 ' + i, i % 2 ? 'err' : 'info');
+    out.push('RECURSION=ok');
+  } catch (e) {
+    out.push('RECURSION=FAIL:' + (e && e.message));
+  }
+  // 先落 smoke-out（保证主断言一定产出），switch 结果写独立 pre
   const pre = document.createElement('pre');
   pre.id = 'smoke-out';
   pre.textContent = out.join('\\n');
   document.body.appendChild(pre);
+
+  // v0.7.5：核心功能断言——switchTo 必须传 migrateSessions
+  // （v0.7.1~0.7.4 漏传，后端 unwrap_or(false) 让"会话跟随默认开"静默失效）
+  try {
+    switchTo('BBB').then(() => {
+      const sw = (window.__calls || []).filter(c => c.cmd === 'switch_account');
+      const a = (sw[0] && sw[0].args) || {};
+      const ok = sw.length === 1 && a.uid === 'BBB' && a.migrateSessions === true
+                 && typeof a.allowUnverifiedWrite === 'boolean';
+      out.push('SWITCH=' + (ok ? 'ok' : 'FAIL:' + JSON.stringify(a)));
+      const pre2 = document.createElement('pre');
+      pre2.id = 'switch-check';
+      pre2.textContent = out.join('\\n');
+      document.body.appendChild(pre2);
+    }).catch(e => {
+      out.push('SWITCH=THREW:' + (e && e.message));
+      const pre2 = document.createElement('pre');
+      pre2.id = 'switch-check';
+      pre2.textContent = out.join('\\n');
+      document.body.appendChild(pre2);
+    });
+  } catch (e) { out.push('SWITCH=THREW:' + (e && e.message)); }
 }
 </script></body>`);
 writeFileSync(join(tmp, 'index.html'), html);
@@ -75,7 +116,9 @@ try {
 
 const m = dom.match(/<pre id="smoke-out">([\s\S]*?)<\/pre>/);
 if (!m) { console.error('FAIL: 冒烟脚本未执行（smoke-out 未生成）'); rmSync(tmp, { recursive: true, force: true }); process.exit(1); }
-const out = m[1];
+// 异步断言（switchTo）结果在独立的 switch-check 里，合并后统一校验
+const m2 = dom.match(/<pre id="switch-check">([\s\S]*?)<\/pre>/);
+const out = m[1] + '\n' + (m2 ? m2[1] : 'SWITCH=MISSING');
 if (process.env.SMOKE_DEBUG) console.log('RAW:', out);
 let fail = 0;
 
@@ -89,6 +132,14 @@ for (const [tab, n] of Object.entries(tabs)) {
   else console.log(`✓ tab「${tab}」可见面板 ${n}`);
 }
 if (!Object.keys(tabs).length) { console.error('FAIL: tabs 结果为空'); fail = 1; }
+
+const rec = (out.match(/RECURSION=([^\n]*)/) || [,'?'])[1];
+if (rec !== 'ok') { console.error('FAIL 递归哨兵:', rec); fail = 1; }
+else console.log('✓ NotifyCenter 无递归（push×20）');
+
+const sw = (out.match(/SWITCH=([^\n]*)/) || [,'?'])[1];
+if (sw !== 'ok') { console.error('FAIL switchTo:', sw); fail = 1; }
+else console.log('✓ switchTo 参数完整（uid/allowUnverifiedWrite/migrateSessions）');
 
 rmSync(tmp, { recursive: true, force: true });
 process.exit(fail);

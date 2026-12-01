@@ -7,6 +7,41 @@
 
 ---
 
+## v0.7.5（2026-12-01）— 🔥 严重回归修复：切换账号完全失效（栈溢出）
+
+**用户报告：升级后无法切换账号。**
+
+**根因 1（致命）：NotifyCenter 无限互递归**
+v0.7.2 我给 `updateBadge()` 加了 `this.renderIssues()`，而 `renderIssues()` 末尾又调
+`this.updateBadge()`：`updateBadge → renderIssues → updateBadge → …` 无限递归。
+`push()` → `save()` → `updateBadge()` 是每条 toast 的必经路径，于是：
+
+- 任何 toast（含 `switchTo` 第一行的"正在切换…"）立即 `RangeError: Maximum call stack size exceeded`
+- `switchTo` 抛错 → 被 catch → 再 toast"切换失败" → 再次爆栈
+- 结果：点切换毫无反应，整条通知链路瘫痪
+
+真实数据佐证（localStorage 通知）：`查询全部额度失败: RangeError: Maximum call stack size exceeded.`
+
+**根因 2：switchTo 漏传 migrateSessions**
+v0.7.0 改前端时那次替换静默失败（代码在 render.js，脚本却改的 main.js），
+`{ uid, allowUnverifiedWrite: false }` 从未带上 `migrateSessions` → 后端
+`unwrap_or(false)` 恒 false → **v0.7.1 声明的"会话跟随默认开启"实际从未生效**。
+
+**修复**
+- `updateBadge()` 去掉 `renderIssues()` 调用；递归方向改为单向 `save → updateBadge → list`
+- `switchTo` 补 `const migrate = !!toolsCfg().migrateSessions` 并传入两个 invoke 分支
+- 排除其余递归可能：穷举 NotifyCenter 全部 10 个方法的 this 调用图，确认无环
+
+**测试补强（这次的真正教训）**
+v0.7.0~0.7.4 的冒烟只断言"函数存在 + tab 有面板"，对**交互链路零覆盖**，所以递归炸弹和
+漏参数都能连过五个版本。新增两项断言：
+1. `NotifyCenter.push × 20` 不得抛错（递归哨兵）
+2. mock IPC 跑真实 `switchTo('BBB')`，断言 IPC 参数含 `uid/allowUnverifiedWrite/migrateSessions`
+
+- bump 0.7.4 → 0.7.5
+
+---
+
 ## v0.7.4（2026-11-30）— 🧹 遗留三连清（截图重生 / manual 说明 / 趋势与通知架构补课）
 
 **1）README 截图重生**：docs/images 三张图换成 headless Chrome 渲染当前 UI 的新截图

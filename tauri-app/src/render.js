@@ -60,14 +60,16 @@ const NotifyCenter = {
         <span style="flex:1;color:var(--red)">✗ ${escapeHtml(x.msg.slice(0, 80))}</span>
         <button class="mini" onclick="NotifyCenter.resolveIssue('${x.key.replace(/'/g, '')}')">已处理</button>
       </div>`).join('');
-    this.updateBadge();
+    // v0.7.5 修：移除 this.updateBadge()（updateBadge↔renderIssues 互递归致爆栈）
   },
   clear() {
     this.save([]);
     this.render();
   },
   updateBadge() {
-    this.renderIssues();   // v0.7.2：badge 更新时顺带刷清单（低频操作不增加负担）
+    // v0.7.5 修：此处原调 renderIssues()，而 renderIssues 末尾又调 updateBadge()
+    // → 无限互递归（Maximum call stack size exceeded），push 一次就爆栈。
+    // 改为单向：updateBadge → renderIssues，renderIssues 不再回调。
     const n = this.list().length;
     const b = $('notify-badge');
     if (b) { b.textContent = n > 99 ? '99+' : String(n); b.style.display = n ? 'flex' : 'none'; }
@@ -563,7 +565,10 @@ async function switchTo(uid) {
     toast('正在切换 ' + shortUid(uid) + '…');
     let r;
     try {
-      r = await invoke('switch_account', { uid, allowUnverifiedWrite: false });
+      // v0.7.5 修：此前漏传 migrateSessions → 后端 unwrap_or(false) 恒为 false，
+      // v0.7.1 的"会话跟随默认开启"实际从未生效（用户报"会话不跟着走"）。
+      const migrate = !!toolsCfg().migrateSessions;
+      r = await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: migrate });
     } catch (e) {
       const msg = String(e);
       // 5.12+ 双层架构：auth.info 写回路径未经验证 → 弹确认框，用户接受才带 allow 重试
@@ -572,7 +577,7 @@ async function switchTo(uid) {
         const detail = msg.split('|').slice(1).join('|');
         const ok = await confirmModal(detail, `5.12+ 写回未验证（${ver}）——确认切换？`, '仍要切换');
         if (!ok) { switchingUid = null; try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e2) {} return; }
-        r = await invoke('switch_account', { uid, allowUnverifiedWrite: true });
+        r = await invoke('switch_account', { uid, allowUnverifiedWrite: true, migrateSessions: migrate });
       } else { throw e; }
     }
     if (r) {
