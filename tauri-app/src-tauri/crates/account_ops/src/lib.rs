@@ -2760,6 +2760,39 @@ fn merge_local_storage_entries(src_ls: &Path, uid: &str) {
 /// 自己（Hub）也当成 WorkBuddy 杀掉，导致切换写入登录态/重启流程中断（切换不过去的根因）。
 const WB_EXE: &str = "/Applications/WorkBuddy.app/Contents/MacOS/Electron";
 
+/// Linux：flatpak 应用 ID 与原生安装主程序（官方 deb 实锤 .desktop Exec=/opt/WorkBuddy/workbuddy）
+const WB_LINUX_FLATPAK_ID: &str = "com.tencent.WorkBuddy";
+const WB_LINUX_EXE: &str = "/opt/WorkBuddy/workbuddy";
+
+/// Linux 是否以 flatpak 形态安装（`flatpak info <id>` 成功即视为已安装）
+#[cfg(target_os = "linux")]
+fn is_flatpak_install() -> bool {
+    Command::new("flatpak")
+        .args(["info", WB_LINUX_FLATPAK_ID])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn is_workbuddy_running_linux() -> bool {
+    // ① flatpak：`flatpak ps` 精确匹配应用 ID（不会误伤 Hub 自身）
+    if let Ok(o) = Command::new("flatpak").args(["ps", "--columns=application"]).output() {
+        if String::from_utf8_lossy(&o.stdout)
+            .split_whitespace()
+            .any(|s| s == WB_LINUX_FLATPAK_ID)
+        {
+            return true;
+        }
+    }
+    // ② 原生：精确匹配进程名 workbuddy（pgrep -x 不会命中 Hub 的 workbuddy-account-hub）
+    Command::new("pgrep")
+        .args(["-x", "workbuddy"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 #[cfg(windows)]
 fn is_workbuddy_running_windows() -> bool {
     // 使用 Windows 原生 ToolHelp32 API 枚举进程，精确匹配 WorkBuddy.exe。
@@ -2797,6 +2830,12 @@ fn is_workbuddy_running_windows() -> bool {
 pub fn is_workbuddy_running() -> bool {
     if cfg!(target_os = "macos") {
         Command::new("pgrep").args(["-f", WB_EXE]).output().map(|o| o.status.success()).unwrap_or(false)
+    } else if cfg!(target_os = "linux") {
+        // Linux 专用检测函数被 #[cfg] 门控，逻辑同 Windows 分支的编译期包裹写法
+        #[cfg(target_os = "linux")]
+        { is_workbuddy_running_linux() }
+        #[cfg(not(target_os = "linux"))]
+        { false }
     } else {
         // Windows 专用检测函数被 #[cfg(windows)] 门控，macOS/Linux 编译时不在此作用域，
         // 因此必须用编译期 #[cfg] 包裹调用，不能用运行时 cfg!() 直接引用。
@@ -2809,6 +2848,7 @@ pub fn is_workbuddy_running() -> bool {
 
 /// 优雅退出 WorkBuddy 并等待其完全退出（防止退出时回写覆盖登录态）。
 /// macOS: 先 osascript 优雅退出，轮询等待退出；超时再按精确路径 pkill 兜底。
+/// Linux: 先 flatpak kill（SIGTERM）/ 原生 pkill -TERM，轮询等待；超时 pkill -KILL 兜底。
 pub fn quit_workbuddy() -> Result<(), String> {
     if cfg!(target_os = "macos") {
         let _ = Command::new("osascript")
@@ -2821,6 +2861,29 @@ pub fn quit_workbuddy() -> Result<(), String> {
         }
         // 兜底：只按精确路径杀 WorkBuddy 主进程，绝不模糊匹配 Hub
         let _ = Command::new("pkill").args(["-f", WB_EXE]).output();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        if !is_workbuddy_running() {
+            Ok(())
+        } else {
+            Err("WorkBuddy 未能完全退出，已中止切换（请手动关闭后重试）".into())
+        }
+    } else if cfg!(target_os = "linux") {
+        // ① 优雅退出：flatpak kill 发 SIGTERM 给整个应用；原生安装 pkill -TERM 精确进程名。
+        //    Electron 对 SIGTERM 会正常走退出流程、释放 workbuddy.db 与 leveldb 锁。
+        #[cfg(target_os = "linux")]
+        if is_flatpak_install() {
+            let _ = Command::new("flatpak").args(["kill", WB_LINUX_FLATPAK_ID]).output();
+        } else {
+            let _ = Command::new("pkill").args(["-TERM", "-x", "workbuddy"]).output();
+        }
+        // 轮询等待完全退出（最多 ~10s）
+        for _ in 0..34 {
+            if !is_workbuddy_running() { return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        // ② 兜底：SIGKILL（flatpak 内主进程名同为 workbuddy，宿主对同用户进程可发信号）
+        #[cfg(target_os = "linux")]
+        let _ = Command::new("pkill").args(["-KILL", "-x", "workbuddy"]).output();
         std::thread::sleep(std::time::Duration::from_millis(800));
         if !is_workbuddy_running() {
             Ok(())
@@ -2868,6 +2931,19 @@ pub fn workbuddy_exe() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let p = PathBuf::from(WB_EXE);
         if p.exists() { Some(p) } else { None }
+    } else if cfg!(target_os = "linux") {
+        // flatpak 安装没有宿主可直接执行的文件 → None（launch_workbuddy 走 `flatpak run`）
+        #[cfg(target_os = "linux")]
+        if is_flatpak_install() { return None; }
+        // 环境变量覆盖（AppImage / 自定义解压路径场景，约定同 Windows）
+        if let Ok(p) = std::env::var("WORKBUDDY_EXE") {
+            let p = PathBuf::from(p.trim());
+            if !p.as_os_str().is_empty() && p.exists() {
+                return Some(p);
+            }
+        }
+        let p = PathBuf::from(WB_LINUX_EXE);
+        if p.exists() { Some(p) } else { None }
     } else if cfg!(target_os = "windows") {
         // 自定义安装路径支持：WORKBUDDY_EXE 环境变量优先（如 D 盘安装 / junction 映射）
         if let Ok(p) = std::env::var("WORKBUDDY_EXE") {
@@ -2901,6 +2977,30 @@ pub fn launch_workbuddy() -> Result<(), String> {
     if cfg!(target_os = "macos") {
         // `open -a` 异步启动，不阻塞
         Command::new("open").args(["-a", "WorkBuddy"]).spawn().map(|_| ()).map_err(|e| e.to_string())
+    } else if cfg!(target_os = "linux") {
+        // ⚠️ 同 Windows 的关键教训：必须 spawn() 异步启动，绝不能 .output()/.status()
+        // 同步等待 —— WorkBuddy 是常驻 GUI，同步等待会卡死整个 IPC。
+        #[cfg(target_os = "linux")]
+        let mut c = if is_flatpak_install() {
+            let mut c = Command::new("flatpak");
+            c.args(["run", WB_LINUX_FLATPAK_ID]);
+            c
+        } else if let Some(exe) = workbuddy_exe() {
+            Command::new(exe)
+        } else {
+            return Err("未找到 WorkBuddy：支持 flatpak（com.tencent.WorkBuddy）或 deb/rpm 安装（/opt/WorkBuddy/workbuddy）；也可设 WORKBUDDY_EXE 环境变量指定主程序路径".into());
+        };
+        // 与父进程解绑 stdio：Hub 是 GUI 进程，客户端输出不应挂在本进程管道上
+        #[cfg(target_os = "linux")]
+        {
+            use std::process::Stdio;
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.spawn()
+                .map(|_| ())
+                .map_err(|e| format!("启动 WorkBuddy 失败: {}", e))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err("当前平台不支持启动 WorkBuddy".into())
     } else if cfg!(target_os = "windows") {
         // ⚠️ 关键修复：必须用 spawn() 异步启动，绝不能 .output()/.status() —— 后者会
         // 同步等待 WorkBuddy 子进程退出，而 WorkBuddy 是常驻 GUI 不会退出，导致后端
