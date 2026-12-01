@@ -2,7 +2,7 @@
 
 > 🌟 **最大亮点：秒切账号，操作极简。** 本机装了多个 WorkBuddy 账号？一键在它们之间切换，切换只换「登录身份」、不动你的任何本地数据，各账号的对话各自独立、完整保留。底层原理见下方 [实现原理](#实现原理为什么切换账号不动你的对话)。
 
-> 一个**本地运行**的跨平台（macOS / Windows）桌面端应用，把 WorkBuddy 账户的日常运维集中到一个窗口：
+> 一个**本地运行**的跨平台（macOS / Windows / Linux）桌面端应用，把 WorkBuddy 账户的日常运维集中到一个窗口：
 > **极速多账号切换、多账号计费额度（官方三接口）、每日签到、宠物探险与能量盲盒、登录态管理、AI 记忆画像、API 模型管理（含全局隐私脱敏）**。
 > 基于 Tauri 2 + Rust 实现，纯本地数据流，没有云端依赖。
 
@@ -80,13 +80,20 @@
 
 ## 📦 安装
 
-macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Windows 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（通常已预装）。
+macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Windows 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（通常已预装）；Linux 需要 WebKitGTK 4.1（`libwebkit2gtk-4.1-dev`，主流发行版包管理器可装）。
 
 ### 直接下载（推荐）
 
 从 [Releases](https://github.com/xmgzxmgz/workbuddy-account-hub/releases) 下载最新版：
 - **Windows**：`WorkBuddy-Account-Hub_<版本>_portable-x64.zip`（绿色便携，解压即用）或 `WorkBuddy.Account.Hub_<版本>_x64-setup.exe`（安装版）
 - **macOS**：`WorkBuddy.Account.Hub_<版本>_aarch64.dmg` / `.app.tar.gz`（Apple Silicon）
+- **Linux**：`workbuddy-account-hub_<版本>_amd64.deb`（Debian/Ubuntu）或 `.AppImage`（免安装通用）
+
+> Linux 版支持两种 WorkBuddy 客户端安装形态：官方 **deb/rpm**（数据落 `~/.local/share/CodeBuddyExtension/`）与 **flatpak**（数据落 `~/.var/app/com.tencent.WorkBuddy/`），中枢会自动探测登录态位置。
+
+> **macOS 产物由维护者本地构建后补传**（2026-12-01 起）。
+> macOS runner 的 CI 计费倍率是 Windows 的 5 倍，本地 M 系列机器 40 秒打完 dmg，没必要占 CI 队列。
+> 因此 Release 里 macOS 产物可能比 tag 晚几分钟出现。
 
 > **macOS 产物由维护者本地构建后补传**（2026-12-01 起）。
 > macOS runner 的 CI 计费倍率是 Windows 的 5 倍，本地 M 系列机器 40 秒打完 dmg，没必要占 CI 队列。
@@ -165,19 +172,25 @@ npm run tauri dev      # 开发模式（热重载前端，Rust 改动自动重�
 npm run tauri build
 ```
 
-### 双平台自动构建（macOS + Windows）
+### CI 自动构建（Windows + Linux）与 macOS 本地构建
 
-仓库已配置 GitHub Actions（`.github/workflows/release.yml`），**推送 `v*` tag 即自动构建并发布双平台产物**，无需本地准备 macOS 环境：
+仓库已配置 GitHub Actions（`.github/workflows/release.yml`），**推送 `v*` tag 即自动构建并发布 Windows / Linux 产物**：
 
 ```bash
-git tag v0.5.36
+git tag v0.7.11
 git push origin main --tags
-# → Actions 自动跑 build-macos (dmg/app) + build-windows (nsis + 便携 zip)
+# → Actions 自动跑 build-windows (nsis + 便携 zip) + build-linux (deb/AppImage)
 # → 产物自动发布到 Releases
 ```
 
+macOS 自 2026-12-01 起退出 CI（runner 计费倍率高、本地 M 系列更快），改由维护者本地构建补传：
+
+```bash
+./scripts/release-mac.sh            # 构建 + 补传到当前 tag 的 Release
+```
+
 > macOS 产物未签名，Apple Silicon 上若提示「无法验证开发者」，需在「系统设置 → 隐私与安全性」中手动允许。
-> 也可在 GitHub 仓库 **Actions → Release Win / Mac → Run workflow** 手动触发。
+> 也可在 GitHub 仓库 **Actions → Release Win / Linux → Run workflow** 手动触发。
 
 ---
 
@@ -257,7 +270,7 @@ WorkBuddy 把每个账号的对话历史存在本机一个**会话数据库**里
 
 ```
 workbuddy-account-hub/
-├── tauri-app/                  # Tauri 桌面应用（macOS / Windows）
+├── tauri-app/                  # Tauri 桌面应用（macOS / Windows / Linux）
 │   ├── src/                    # 前端（HTML + JS，无框架，原生 WebView，内嵌 exe）
 │   │   ├── index.html          # 单页 UI（侧边栏 + 仪表盘 + 多账号面板）
 │   │   └── main.js             # 渲染 / 交互 / 轮询 / 全局隐私 / 脱敏
@@ -305,7 +318,8 @@ workbuddy-account-hub/
 
 每次发布自动构建并附带：
 - **Windows**（x64）：便携版 `.zip`（解压即用）+ 安装版 `.exe`（NSIS）
-- **macOS**（Apple Silicon）：`.dmg` + `.app.tar.gz`
+- **Linux**（x64）：`.deb` + `.AppImage`
+- **macOS**（Apple Silicon）：`.dmg` + `.app.tar.gz`（维护者本地构建后补传，可能晚于 tag 几分钟）
 
 前往 [Releases 页](https://github.com/xmgzxmgz/workbuddy-account-hub/releases) 查看。
 

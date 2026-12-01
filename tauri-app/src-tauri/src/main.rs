@@ -28,6 +28,12 @@ fn instance_lock_path() -> std::path::PathBuf {
     if cfg!(windows) {
         std::path::Path::new(&std::env::var("LOCALAPPDATA").unwrap_or_default())
             .join("WorkBuddy Account Hub").join(".instance.lock")
+    } else if cfg!(target_os = "linux") {
+        // Linux 按 XDG 惯例落 ~/.local/share，不照搬 macOS 的 Library 布局
+        let base = std::env::var("XDG_DATA_HOME").ok().filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::Path::new(&std::env::var("HOME").unwrap_or_default()).join(".local/share"));
+        base.join("WorkBuddy Account Hub").join(".instance.lock")
     } else {
         std::path::Path::new(&std::env::var("HOME").unwrap_or_default())
             .join("Library").join("Application Support").join("WorkBuddy Account Hub").join(".instance.lock")
