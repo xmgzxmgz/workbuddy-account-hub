@@ -88,6 +88,10 @@ macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Windows �
 - **Windows**：`WorkBuddy-Account-Hub_<版本>_portable-x64.zip`（绿色便携，解压即用）或 `WorkBuddy.Account.Hub_<版本>_x64-setup.exe`（安装版）
 - **macOS**：`WorkBuddy.Account.Hub_<版本>_aarch64.dmg` / `.app.tar.gz`（Apple Silicon）
 
+> **macOS 产物由维护者本地构建后补传**（2026-12-01 起）。
+> macOS runner 的 CI 计费倍率是 Windows 的 5 倍，本地 M 系列机器 40 秒打完 dmg，没必要占 CI 队列。
+> 因此 Release 里 macOS 产物可能比 tag 晚几分钟出现。
+
 ### 从源码构建
 
 ```bash
@@ -103,6 +107,14 @@ npm install
 npx tauri build
 # 产物：tauri-app/src-tauri/target/release/bundle/...
 #   macOS → bundle/macos/*.app / *.dmg；Windows → bundle/nsis/*.exe
+```
+
+### macOS 本地发布（维护者用）
+
+```bash
+./scripts/release-mac.sh            # 构建 + 补传到当前 tag 的 Release
+./scripts/release-mac.sh v0.7.10    # 指定 tag
+./scripts/release-mac.sh --install  # 构建 + 补传 + 装到 /Applications
 ```
 
 ---
