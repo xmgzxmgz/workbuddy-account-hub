@@ -1363,6 +1363,9 @@ pub fn switch_account_full(
     // （切回源账号时也看不到）。回滚方式：从 vault/<cid>/history/<ts>/workbuddy.db.bak 还原。
     let mut migrated_sessions: i64 = 0;
     let mut migrated_autos: i64 = 0;
+    // 国际版走「复制」语义时的统计（见 copy_sessions_to_user_id）
+    let mut copied_files: i64 = 0;
+    let mut is_copy_mode = false;
     // pin_warn 提前声明：既承载会话置顶迁移告警，也承载会话归属迁移失败告警（见下）
     let mut pin_warn: Option<String> = None;
     if !migrate_sessions {
@@ -1371,6 +1374,23 @@ pub fn switch_account_full(
         //  与官方客户端原生切换一致。）
     } else if let Some(cid) = &cur_uid {
         if *cid != target_uid {
+            // v0.7.15：切到**国际版**时改用「复制」语义。
+            // 国内/国际是两套互不通用的网关，用户常需「带历史去国际版，之后再切回国内」；
+            // 搬移会让源账号永久看不到这些对话，复制则给目标插新 id 副本，源行一行不动。
+            let to_intl = account_region(vault, key) == "intl";
+            if to_intl {
+                match copy_sessions_to_user_id(cid, &target_uid) {
+                    Ok((sc, sf)) => {
+                        migrated_sessions = sc;
+                        copied_files = sf;
+                        is_copy_mode = true;
+                    }
+                    Err(e) => {
+                        // 同搬迁：失败不中止切换，只告警（登录态已换，可稍后重试）
+                        pin_warn = Some(format!("会话复制失败（登录态已切换，但会话未复制，可稍后重试）: {e}"));
+                    }
+                }
+            } else {
             match migrate_sessions_user_id(cid, &target_uid) {
                 Ok((s, a)) => { migrated_sessions = s; migrated_autos = a; }
                 Err(e) => {
@@ -1379,6 +1399,7 @@ pub fn switch_account_full(
                     // 登录态已切换，WB 随后由 Rust 直接重启；会话可稍后手动重试迁移。
                     pin_warn = Some(format!("会话迁移失败（登录态已切换，但会话未搬迁，可稍后重试）: {e}"));
                 }
+            }
             }
         }
     }
@@ -1432,7 +1453,12 @@ pub fn switch_account_full(
         restart_workbuddy: true,
         aggregate_id: String::new(),
         message: {
-            let session_note = if migrate_sessions {
+            let session_note = if is_copy_mode {
+                format!(
+                    "已复制会话 {} 条给该账号（【复制】语义：源账号数据一行未动，切回后仍可见；正文缓存 {} 个）",
+                    migrated_sessions, copied_files
+                )
+            } else if migrate_sessions {
                 format!("搬迁会话 {} 条、自动化 {} 条（【搬移】语义，切回原账号时这些会话不再显示；可在设置关闭会话跟随）", migrated_sessions, migrated_autos)
             } else {
                 "会话保留在各自账号名下（官方语义；如需会话跟随可在设置开启）".to_string()
@@ -2320,6 +2346,144 @@ pub fn migrate_sessions_user_id(from_uid: &str, to_uid: &str) -> Result<(i64, i6
     );
 
     Ok((s_changed as i64, a_changed as i64))
+}
+
+// ---------------------------------------------------------------------------
+// 会话「复制」语义（v0.7.15）—— 仅用于「切到国际版」
+//
+// 为什么需要它：上面的 migrate_sessions_user_id 是**搬移**（UPDATE user_id）。
+// 搬完后源账号视角下这些对话永久消失（它们已属于目标 uid）。
+// 国内版与国际版是两套互不通用的网关，用户经常是「带历史去国际版看看，之后还要切回国内」
+// → 搬移语义不可接受。
+//
+// 复制语义：给目标 uid 插一份**新 id** 的副本，源行一行不动 → 切回国内照常可见。
+// 代价：会话条数翻倍（可按需只复制选中的 id）。
+// 参考：changexbc/workbuddy-switch 的「会话复制：以新 id 复制，源账号数据不受影响」。
+//
+// ⚠️ 为什么不能简单 UPDATE 回去：两次搬移后，国际版原生会话也会被搬到国内，
+// 归属彻底混淆、无法再区分「原本属于谁」。复制不产生这个问题。
+// ---------------------------------------------------------------------------
+
+/// 会话正文缓存目录（每个会话一个 `<session_id>.json`，与 sessions.id 同名）。
+pub fn conversations_dir() -> PathBuf {
+    workbuddy_home().join("space-history").join("conversations")
+}
+
+/// 取 sessions 表的全部列名（用于动态构造 INSERT ... SELECT，避免官方加列后失效）。
+/// 判断某账号属于国内版还是国际版（读 vault 快照里的 `auth.domain`）。
+///
+/// 依据登录态自身：国内登录域 `workbuddy.cn`、国际 `workbuddy.ai` / `codebuddy.ai`。
+/// 快照缺失或字段为空时按国内处理（历史行为，最保守）。
+pub fn account_region(vault: &Path, key: &str) -> &'static str {
+    let f = vault.join(key).join("snapshot").join("auth.info");
+    let Ok(txt) = std::fs::read_to_string(&f) else {
+        return "cn";
+    };
+    let Ok(d) = serde_json::from_str::<serde_json::Value>(&txt) else {
+        return "cn";
+    };
+    let domain = d
+        .get("auth")
+        .and_then(|a| a.get("domain"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    wb_api::region_of_domain(domain)
+}
+
+fn sessions_columns(conn: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(sessions)")
+        .map_err(|e| format!("读取 sessions 表结构失败: {e}"))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("解析 sessions 列失败: {e}"))?
+        .filter_map(|r| r.ok())
+        .collect();
+    if cols.is_empty() {
+        return Err("sessions 表不存在或无列".into());
+    }
+    Ok(cols)
+}
+
+/// 把 `from_uid` 名下的会话**复制**给 `to_uid`，源账号数据不改写。
+///
+/// 返回 `(复制的会话行数, 复制的正文缓存文件数)`。
+/// 与 `migrate_sessions_user_id` 的语义区别：那个是 UPDATE（把会话搬走），
+/// 这个是 INSERT 新行（给目标账号留一份副本，源账号原封不动）。
+pub fn copy_sessions_to_user_id(from_uid: &str, to_uid: &str) -> Result<(i64, i64), String> {
+    let Some(db) = workbuddy_db_path() else {
+        return Ok((0, 0));
+    };
+    copy_sessions_in_db(&db, from_uid, to_uid)
+}
+
+/// 复制会话的核心实现（db 路径可注入 → 单元测试能用临时库，绝不碰真实数据）。
+///
+/// 返回 `(复制的会话行数, 同步复制的正文缓存文件数)`。
+pub fn copy_sessions_in_db(db: &Path, from_uid: &str, to_uid: &str) -> Result<(i64, i64), String> {
+    if from_uid == to_uid {
+        return Ok((0, 0));
+    }
+    if !db.exists() {
+        return Ok((0, 0));
+    }
+
+    // 动库前先备份（复制虽然不改源行，但仍是写操作；留后悔药）
+    let ts = chrono_now();
+    let backup = db.with_extension(format!("copy-backup.{}.{}", from_uid, ts));
+    std::fs::copy(db, &backup).map_err(|e| format!("备份 workbuddy.db 失败: {e}"))?;
+
+    let conn = Connection::open(db).map_err(|e| format!("打开 workbuddy.db 失败: {e}"))?;
+    let _ = conn.execute("PRAGMA busy_timeout=8000", []);
+
+    // 源账号的会话 id 列表
+    let mut stmt = conn
+        .prepare("SELECT id FROM sessions WHERE user_id = ?1")
+        .map_err(|e| format!("查询源会话失败: {e}"))?;
+    let old_ids: Vec<String> = stmt
+        .query_map([from_uid], |r| r.get::<_, String>(0))
+        .map_err(|e| format!("读取源会话 id 失败: {e}"))?
+        .filter_map(|r| r.ok())
+        .collect();
+    drop(stmt);
+
+    if old_ids.is_empty() {
+        return Ok((0, 0));
+    }
+
+    // 动态列：除 id / user_id 外原样复制
+    let all_cols = sessions_columns(&conn)?;
+    let copy_cols: Vec<String> = all_cols
+        .into_iter()
+        .filter(|c| c != "id" && c != "user_id")
+        .collect();
+    let col_list = copy_cols.join(", ");
+    let sql = format!(
+        "INSERT INTO sessions (id, user_id, {col_list}) \
+         SELECT ?1, ?2, {col_list} FROM sessions WHERE id = ?3"
+    );
+
+    let conv_dir = conversations_dir();
+    let mut rows_copied: i64 = 0;
+    let mut files_copied: i64 = 0;
+
+    for old_id in &old_ids {
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let n = conn
+            .execute(&sql, rusqlite::params![new_id, to_uid, old_id])
+            .map_err(|e| format!("复制会话 {old_id} 失败: {e}"))?;
+        if n > 0 {
+            rows_copied += 1;
+            // 正文缓存也要复制一份改名，否则新会话打开是空的（云端有则无妨，本地缓存丢了会慢）
+            let src = conv_dir.join(format!("{old_id}.json"));
+            let dst = conv_dir.join(format!("{new_id}.json"));
+            if src.exists() && std::fs::copy(&src, &dst).is_ok() {
+                files_copied += 1;
+            }
+        }
+    }
+
+    Ok((rows_copied, files_copied))
 }
 
 /// 迁移渲染层「会话置顶」状态（修复 v0.5.1 用户反馈：切账号后置顶会话不再置顶）。

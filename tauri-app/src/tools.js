@@ -34,7 +34,7 @@ function toggleMigrateSessions() {
   saveToolsCfg({ migrateSessions: on });
   renderMigrateBtn();
   NotifyCenter.push(on
-    ? '已开启会话跟随：切换时源账号会话将【搬移】给目标账号（切回原账号看不到）。旧版用户请确认这是你要的行为。'
+    ? '已开启会话跟随：切换时源账号会话将【搬移】给目标账号（切回原账号看不到）。切到国际版账号时自动改为【复制】，源数据不受影响。'
     : '已关闭会话跟随：切换只换登录态，各账号会话保留在原 uid（官方语义）。', on ? 'err' : 'ok');
 }
 

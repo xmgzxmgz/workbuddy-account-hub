@@ -11,6 +11,8 @@ serde_json = "1"
 # 复用 wb_api 的 decrypt_envelope_fields（走官方 WorkBuddy.exe node 模式取钥解密）。
 wb_api = { path = "../wb_api" }
 rusqlite = { version = "0.32", features = ["bundled"] }
+# 复制会话时需要给副本生成新 id（sessions.id 是 TEXT 主键，官方用 UUID v4 格式）
+uuid = { version = "1", features = ["v4"] }
 # 渲染层会话置顶状态存在 Electron localStorage（leveldb），切换账号时需把
 # `wb:conversation-list:*:u:<旧uid>` 键复制为 `u:<新uid>`。用 leveldb crate 读写该库。
 # default-features=false 关掉 snappy，避免额外原生依赖。

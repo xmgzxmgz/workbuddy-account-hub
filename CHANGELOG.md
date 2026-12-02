@@ -12,6 +12,33 @@
 
 ---
 
+## v0.7.15（2026-12-02）— 🌏 切到国际版改为「复制」会话，切回国内照常可见
+
+**问题**：原来的会话跟随是【搬移】（`UPDATE sessions SET user_id=目标 WHERE user_id=源`）。
+从国内切到国际版后，这批对话属于国际 uid，**切回国内再也看不到**。
+
+**为什么国际版必须特殊处理**：国内（workbuddy.cn → copilot.tencent.com）与国际
+（workbuddy.ai / codebuddy.ai → www.workbuddy.ai）是**两套互不通用的网关**，
+用户常见诉求是「带历史去国际版看看，之后还要切回国内」——搬移语义直接堵死这条路。
+
+**改动**
+- 新增 `copy_sessions_in_db(db, from, to)`：`INSERT ... SELECT` 复制一行副本（新 UUID v4 +
+  目标 uid），**源行一行不动**；同时复制 `space-history/conversations/<id>.json` 正文缓存
+- 新增 `account_region(vault, key)`：读快照 `auth.domain` 判断国内/国际
+- `switch_account_full`：目标为国际版 → 走复制；其余沿用原搬移逻辑
+- 切换提示按语义区分：「已复制会话 N 条（源账号一行未动）」vs「搬迁 N 条」
+- 设置页「切换语义」补一行说明
+
+**为什么不解决成可逆搬移**：搬两次之后国际版的**原生会话**也会被搬回国内，归属彻底混淆、
+无法再区分原本属于谁。复制不产生这个问题（代价是会话条数按副本累加）。
+
+**测试**：新增 `tests/copy_sessions.rs` 6 个用例（源数据不动 / 新 id / 字段保真 / 同 uid no-op /
+库缺失 / 多次复制累加），全绿；全量 23 套件通过，clippy 0。
+
+- bump 0.7.13 → 0.7.15
+
+---
+
 ## v0.7.13（2026-12-01）— 🔬 Linux 自建 runner 实测结论：跨境网络不可用
 
 **8.27 上把 self-hosted runner 完整搭起来了，但结论是「这个网络环境不支持」。**
