@@ -19,7 +19,14 @@
         "minWidth": 980,
         "minHeight": 640,
         "fullscreen": false,
-        "url": "index.html"
+        "url": "index.html",
+        "transparent": true,
+        "windowEffects": {
+          "effects": [
+            "sidebar"
+          ],
+          "state": "followsWindowActiveState"
+        }
       }
     ],
     "security": {

@@ -17,7 +17,7 @@
       --panel-solid:#121828;
       --card:rgba(255,255,255,.028);
       --card-solid:#141b2c;
-      --sidebar:rgba(13,17,28,.93);
+      --sidebar:rgba(13,17,28,.45);
       --line:rgba(148,163,204,.13);
       --line-strong:rgba(148,163,204,.24);
       --fg:#e9edf8;
@@ -45,21 +45,25 @@
          原实现把 "Segoe UI" 放在首位，macOS 上若装了 Office 会先命中 Windows 字体。
          中文由 PingFang SC 接管（SF Pro 不含汉字）。 */
       font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Segoe UI Variable Display","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
-      background:var(--bg);color:var(--fg);display:flex;width:100vw;height:100vh;
+      /* HIG Materials：窗口材质由 NSVisualEffectView(sidebar) 提供，body 必须透明才能透出 */
+      background:transparent;color:var(--fg);display:flex;width:100vw;height:100vh;
       /* HIG：macOS 正文 13pt（原 14px 偏松） */
       font-size:13px;
       -webkit-font-smoothing:antialiased;
       /* 数字用等宽，避免额度/计数刷新时宽度跳动 */
       font-variant-numeric:tabular-nums;
     }
+    /* HIG Materials：内容层用「更厚」的遮罩保证正文可读，
+       侧栏留薄、让系统材质透出——这是 macOS 上 sidebar + content 的标准分层 */
+    .main{background:rgba(7,10,18,.86);}
     /* 极光光晕背景（固定层，不随滚动）
        HIG Deference：氛围层不得压过正文，不透明度上限 10%（原 13%） */
     body::before{
       content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
       background:
-        radial-gradient(900px 520px at -8% -12%, rgba(124,102,255,.10), transparent 60%),
-        radial-gradient(760px 480px at 108% 8%, rgba(64,140,255,.08), transparent 62%),
-        radial-gradient(640px 420px at 55% 118%, rgba(72,220,180,.05), transparent 65%);
+        radial-gradient(900px 520px at -8% -12%, rgba(124,102,255,.06), transparent 60%),
+        radial-gradient(760px 480px at 108% 8%, rgba(64,140,255,.05), transparent 62%),
+        radial-gradient(640px 420px at 55% 118%, rgba(72,220,180,.03), transparent 65%);
     }
     /* 尊重系统「减少动态效果」设置（HIG 无障碍要求） */
     @media (prefers-reduced-motion: reduce){

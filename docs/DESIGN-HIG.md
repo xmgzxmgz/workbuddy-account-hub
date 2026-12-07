@@ -199,23 +199,51 @@ HIG 要求键盘可达。所有可交互元素必须有可见焦点环：
 
 **规则**：阴影必须带**纵向偏移**（`0 2px` 而非 `0 0`），模拟光源在上方。纯四周扩散的阴影看起来"糊"。
 
-### 6.2 毛玻璃（vibrancy）
+### 6.2 材质（macOS 原生 vibrancy）
 
-HIG 在 macOS 上推荐用系统材质（`NSVisualEffectView`）。Tauri 中可通过窗口 `transparent` +
-CSS `backdrop-filter` 模拟：
+HIG 原文：*"macOS provides several standard materials with designated purposes... For developer guidance,
+see `NSVisualEffectView.Material`."*
 
-```css
-.sidebar {
-  background: rgba(13,17,28,.72);
-  backdrop-filter: blur(20px) saturate(180%);
+**结论：必须用系统材质，不能用 CSS `backdrop-filter` 模拟。**
+
+CSS 模拟的问题：模糊的是 WebView 后面的**窗口自身背景**，不是真实的桌面内容，效果是假的。
+系统材质由 WindowServer 合成，能看到真实的桌面壁纸和其他窗口，这才是 macOS 观感的来源。
+
+**实现（Tauri 2 → `NSVisualEffectView`）**
+
+```json
+// tauri.conf.json
+{
+  "transparent": true,
+  "windowEffects": {
+    "effects": ["sidebar"],
+    "state": "followsWindowActiveState"
+  }
 }
 ```
 
-**当前**：`.93` 不透明度偏实，`backdrop-filter` 未启用（纯色近似）。
-**建议**：降到 `.72` 并加模糊，让桌面壁纸透出，这才是 macOS 的原生观感。
+| 配置 | 含义 |
+|---|---|
+| `transparent: true` | 让窗口背景透明，材质才能透出 |
+| `effects: ["sidebar"]` | 对应 `NSVisualEffectView.Material.sidebar`，用于「侧栏 + 内容」布局 |
+| `state: followsWindowActiveState` | 窗口失焦时材质自动降低强度（HIG 要求） |
 
-> ⚠️ 前提：Tauri 窗口需开启 `transparent: true`。若暂不开启，保持 `.93` 纯色也可以接受——
-> **不要**在非透明窗口上强行加 `backdrop-filter`（会糊在纯黑上，反而更脏）。
+**配合的分层（关键）**
+
+材质透出后，各层不能都做成半透明，否则正文不可读。按 HIG「thick 材质可提供更好对比度」的原则：
+
+| 层 | 处理 | 理由 |
+|---|---|---|
+| 窗口 | 系统 `sidebar` 材质 | 真实桌面内容透出 |
+| 侧栏 `.sidebar` | `rgba(13,17,28,.45)` — 薄 | 导航层，允许背景透出，保持空间感 |
+| 内容区 `.main` | `rgba(7,10,18,.86)` — 厚 | 正文密集，需要稳定对比度 |
+| 列表项 `.acc` | 默认完全透明，hover 才 `rgba(255,255,255,.045)` | HIG 侧栏规范：选中态才用背景 |
+
+**光晕进一步降级**：开启材质后，装饰层若还保持 10% 不透明度会与材质打架，
+统一降到 6%/5%/3%（三层各自的峰值）。
+
+> ⚠️ 深色壁纸下材质不容易看出来——这是正常现象（系统材质本身就吸收背景色）。
+> 想验证效果：把窗口拖到浅色背景（如 Finder 白色窗口）上，能明显看到背景透出。
 
 ### 6.3 极光光晕（品牌表达）
 
@@ -282,4 +310,4 @@ CSS `backdrop-filter` 模拟：
 | 9 | 侧栏毛玻璃（需窗口透明） | 视觉 | 高（需改 tauri.conf） |
 | 10 | 光晕透明度 13% → 10% | 视觉 | 低 |
 
-**实施策略**：1–8、10 直接做（纯 CSS，可回滚）；9 需改窗口配置，单独评估。
+**实施策略**：全部已实施。9 用系统材质（）而非 CSS 模拟，见 6.2。
