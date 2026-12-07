@@ -2550,6 +2550,31 @@ fn pin_log(msg: &str) {
 }
 
 pub fn migrate_renderer_pin_state(from_uid: &str, to_uid: &str) -> Result<(), String> {
+    // v0.7.19：整个迁移再包一层 catch_unwind。
+    //
+    // 这个函数的设计语义是 best-effort ——「置顶丢失只是体验问题，失败仅记录警告，
+    // 不阻断账号切换」。但 leveldb 0.8.6 在打开、迭代、put、以及错误格式化多处都
+    // 可能 panic（错误体含非 UTF-8 字节即触发）。不兜住的话，一个本应只影响
+    // 「置顶是否迁移」的次要问题，会直接把整个切换流程终止掉。
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        migrate_renderer_pin_state_inner(from_uid, to_uid)
+    })) {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = if let Some(s) = (&*e).downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = (&*e).downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "未知 panic（payload 不是字符串）".to_string()
+            };
+            pin_log(&format!("panic 已拦截: {msg}"));
+            Err(format!("渲染层置顶迁移内部异常（已拦截，不影响切换）: {msg}"))
+        }
+    }
+}
+
+fn migrate_renderer_pin_state_inner(from_uid: &str, to_uid: &str) -> Result<(), String> {
     pin_log(&format!("=== migrate start from={from_uid} to={to_uid}"));
     // 兼容两种 uid 格式：当前版 account.uid=完整UUID；旧版可能仅用前8位短id
     let from_short = &from_uid[..from_uid.len().min(8)];
@@ -2668,7 +2693,8 @@ pub fn migrate_renderer_pin_state(from_uid: &str, to_uid: &str) -> Result<(), St
                         break;
                     }
                     Err(e) => {
-                        last_err = e.to_string();
+                        // 同 open_leveldb_with_retry：错误格式化本身可能 panic，必须走安全路径
+                        last_err = leveldb_err_str(&e);
                         pin_log(&format!("put attempt {attempt} FAIL: {last_err}"));
                         std::thread::sleep(std::time::Duration::from_millis(400));
                     }
@@ -2717,6 +2743,26 @@ fn merge_pinned_json(src: &[u8], dst: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&dst_arr).unwrap_or_else(|_| dst.to_vec())
 }
 
+/// ⚠️ leveldb 0.8.6 的错误格式化本身会 panic，绝不可直接 `e.to_string()` / `{e}`。
+///
+/// 该版本 `src/database/error.rs:29` 在 `Display` 实现里用
+/// `str::from_utf8(..).unwrap()` 拼接错误详情。而 Chromium 的 Local Storage
+/// 键值天然是二进制（UTF-16 等），只要错误体里带一个非 UTF-8 字节，
+/// 格式化错误这一步就会抛 `Utf8Error { valid_up_to: 73, error_len: Some(1) }`。
+///
+/// 后果极隐蔽：本来只是「库被 WorkBuddy 锁住 / 数据损坏」这种**可重试的普通错误**，
+/// 却在打印它的一刻把整个进程 abort 掉（release 曾配 panic=abort），
+/// 用户看到的是「切换成功了但 Hub 没了」，而崩溃偏移指向 abort 实现，
+/// 与真正的出错点完全无关。此前的重试循环也因此从未真正生效 —— 第一次 Err 就炸了。
+///
+/// 拿不到错误详情，永远好过崩掉进程。
+fn leveldb_err_str<E: std::fmt::Display>(e: &E) -> String {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.to_string())) {
+        Ok(s) => s,
+        Err(_) => "leveldb 错误（详情无法解码：内部含非 UTF-8 字节）".to_string(),
+    }
+}
+
 /// 带重试地打开渲染层 leveldb（应对 WorkBuddy 刚退出、文件锁释放的极小时间窗）。
 fn open_leveldb_with_retry(dir: &Path) -> Result<Database<BytesKey>, String> {
     let mut last_err = String::new();
@@ -2726,7 +2772,8 @@ fn open_leveldb_with_retry(dir: &Path) -> Result<Database<BytesKey>, String> {
         match Database::open(dir, opts) {
             Ok(db) => return Ok(db),
             Err(e) => {
-                last_err = e.to_string();
+                // 必须走 leveldb_err_str：直接 to_string() 会在错误含非 UTF-8 字节时 panic
+                last_err = leveldb_err_str(&e);
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
