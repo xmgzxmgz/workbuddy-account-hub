@@ -27,7 +27,7 @@
       /* 强调色：systemBlue，苹果默认 accentColor */
       --accent:#0a84ff;
       --accent-2:#0a84ff;
-      --accent-grad:linear-gradient(135deg,#0a84ff,#0a84ff);
+      --accent-grad:#0a84ff;
       /* 系统状态色 */
       --blue:#0a84ff; --green:#32d74b; --red:#ff453a; --amber:#ffd60a; --purple:#bf5af2;
       /* 圆角对齐 HIG：macOS 比 iOS 克制（小控件 6 / 卡片 10 / 大容器 12），
@@ -39,10 +39,14 @@
       --glow-accent:0 0 0 1px rgba(10,132,255,.35);
     }
     *{box-sizing:border-box;}
+    /* HIG：用 SF Symbols 风格的线条图标，不用彩色 emoji。
+       currentColor 让图标自动继承所在文字颜色（含选中/禁用态）。 */
+    .ico{display:inline-block;vertical-align:-2px;margin-right:5px;flex:none;}
+    .section-title .ico{opacity:.75;margin-right:6px;}
     html,body{margin:0;height:100vh;width:100vw;overflow:hidden;}
     html{scrollbar-width:thin;scrollbar-color:rgba(10,132,255,.28) transparent;}
     ::-webkit-scrollbar{width:8px;height:8px;background:transparent;}
-    ::-webkit-scrollbar-thumb{background:rgba(10,132,255,.22);border-radius:8px;border:2px solid transparent;background-clip:padding-box;}
+    ::-webkit-scrollbar-thumb{background:rgba(10,132,255,.22);border-radius:6px;border:2px solid transparent;background-clip:padding-box;}
     ::-webkit-scrollbar-thumb:hover{background:rgba(10,132,255,.4);border:2px solid transparent;background-clip:padding-box;}
     ::selection{background:rgba(10,132,255,.35);}
     body{
@@ -74,7 +78,7 @@
       border-right:1px solid var(--line);
       padding:44px 12px 18px;display:flex;flex-direction:column;gap:5px;
     }
-    .sidebar h3{font-size:10px;letter-spacing:.14em;color:var(--muted);margin:16px 7px 6px;text-transform:uppercase;font-weight:700;}
+    .sidebar h3{font-size:10px;color:var(--muted);margin:16px 7px 6px;font-weight:600;}
     .sidebar h3:first-child{margin-top:2px;}
     /* 侧栏是 flex column，子项默认 flex-shrink:1。当内容总高超出视口（窗口变矮 / 账号变多）时，
        每个子项都会被压缩，配合 .me 的 overflow:hidden 就会把名称第二行、id、badge 直接裁掉。
@@ -93,19 +97,19 @@
     }
     .me::after{content:"";position:absolute;top:-46px;right:-46px;width:110px;height:110px;border-radius:50%;background:radial-gradient(circle,rgba(10,132,255,.22),transparent 70%);pointer-events:none;}
     .me .av{
-      flex:0 0 36px;width:36px;height:36px;border-radius:11px;background:var(--accent-grad);
+      flex:0 0 36px;width:36px;height:36px;border-radius:10px;background:var(--accent-grad);
       display:flex;align-items:center;justify-content:center;font-size:17px;color:#fff;
-      box-shadow:0 4px 14px rgba(10,132,255,.4);
+      box-shadow:0 1px 3px rgba(0,0,0,.24);
     }
     .me .me-info{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:2px;padding-top:1px;}
     .me .nm{
-      min-width:0;font-weight:700;font-size:13px;letter-spacing:.01em;line-height:1.35;
+      min-width:0;font-weight:600;font-size:13px;line-height:1.35;
       overflow-wrap:anywhere;word-break:break-word;white-space:normal;
     }
     .me .id{min-width:0;color:var(--muted);font-size:10px;word-break:break-all;overflow-wrap:anywhere;}
-    .me .badge{align-self:flex-start;margin-top:8px;display:inline-block;font-size:9px;padding:2px 8px;border-radius:20px;background:rgba(50,215,75,.14);color:var(--green);border:1px solid rgba(50,215,75,.3);max-width:100%;box-sizing:border-box;}
+    .me .badge{align-self:flex-start;margin-top:8px;display:inline-block;font-size:10px;padding:2px 8px;border-radius:12px;background:rgba(50,215,75,.14);color:var(--green);border:1px solid rgba(50,215,75,.3);max-width:100%;box-sizing:border-box;}
     .acc{
-      display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:11px;cursor:pointer;
+      display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:10px;cursor:pointer;
       border:1px solid transparent;transition:background .15s,border-color .15s,transform .15s;position:relative;
     }
     .acc:hover{background:rgba(255,255,255,.045);}
@@ -113,8 +117,8 @@
     /* 选中竖条去掉：macOS 侧栏没有这条装饰，靠背景色表达选中 */
     .acc.active::before{display:none;}
     .acc .dot{
-      width:27px;height:27px;border-radius:9px;background:rgba(255,255,255,.05);border:1px solid var(--line);
-      display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--accent-2);font-size:11px;flex-shrink:0;
+      width:27px;height:27px;border-radius:6px;background:rgba(255,255,255,.05);border:1px solid var(--line);
+      display:flex;align-items:center;justify-content:center;font-weight:600;color:var(--accent-2);font-size:11px;flex-shrink:0;
     }
     .acc .dot{position:relative;}
 
@@ -127,10 +131,10 @@
     .acc .info{overflow:hidden;flex:1;min-width:0;}
     .acc .info .n{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
     .acc .info .s{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;}
-    .acc .cur{font-size:9px;color:var(--green);border:1px solid rgba(50,215,75,.45);border-radius:5px;padding:1px 5px;background:rgba(50,215,75,.08);}
+    .acc .cur{font-size:10px;color:var(--green);border:1px solid rgba(50,215,75,.45);border-radius:6px;padding:1px 5px;background:rgba(50,215,75,.08);}
     /* v0.6.28 顶栏功能 tab：替代上下滚动找功能。点击只显示对应分组区块。 */
     .tabs-bar{display:flex;gap:6px;margin:-6px 0 16px;flex-wrap:wrap;}
-    .tab-btn{padding:6px 14px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font-size:12px;cursor:pointer;transition:.15s;font-weight:500;}
+    .tab-btn{padding:6px 14px;border-radius:6px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--muted);font-size:12px;cursor:pointer;transition:.15s;font-weight:500;}
     .tab-btn:hover{color:var(--fg);border-color:var(--line-strong);}
     .tab-btn.active{background:rgba(10,132,255,.22);color:var(--fg);border-color:rgba(10,132,255,.35);font-weight:500;box-shadow:none;}
     /* v0.6.35 issue #8 反馈③：WebView2 原生 <select>/<option> 不吃页面暗色 CSS，
@@ -144,9 +148,9 @@
     .section-title.foldable.collapsed::after{content:"▸";}
     .section-title.foldable:hover{color:var(--fg);}
     /* 企业版徽标：同一账号的个人版/企业版在列表里并存，必须一眼可分 */
-    .acc .badge.ent{font-size:8.5px;padding:0 5px;border-radius:5px;color:#9cc4ff;background:rgba(90,162,255,.15);border:1px solid rgba(90,162,255,.4);margin-left:5px;vertical-align:middle;font-weight:600;}
-    .acc .mini{padding:3px 9px;border:0;border-radius:7px;background:var(--accent-grad);color:#fff;cursor:pointer;font-size:10.5px;font-weight:600;flex-shrink:0;box-shadow:0 2px 8px rgba(10,132,255,.3);}
-    .dir{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:9px;cursor:pointer;font-size:11.5px;color:var(--muted);transition:.15s;}
+    .acc .badge.ent{font-size:10px;padding:0 5px;border-radius:6px;color:#9cc4ff;background:rgba(90,162,255,.15);border:1px solid rgba(90,162,255,.4);margin-left:5px;vertical-align:middle;font-weight:600;}
+    .acc .mini{padding:3px 9px;border:0;border-radius:6px;background:var(--accent-grad);color:#fff;cursor:pointer;font-size:11px;font-weight:600;flex-shrink:0;box-shadow:0 1px 3px rgba(0,0,0,.24);}
+    .dir{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:11px;color:var(--muted);transition:.15s;}
     .dir:hover{background:rgba(255,255,255,.045);color:var(--fg);}
     .dir.active{color:var(--fg);background:rgba(10,132,255,.1);}
     .dir .sz{margin-left:auto;font-size:10px;font-variant-numeric:tabular-nums;}
@@ -165,13 +169,13 @@
       border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm);
     }
     .topbar h1{
-      font-size:17px;margin:0;letter-spacing:-.01em;font-weight:800;
-      background:linear-gradient(100deg,#f2f4ff,#b9c6ff 60%,#8b9dff);
+      font-size:17px;margin:0;font-weight:600;
+      background:rgba(255,255,255,.9);
       -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
     }
-    .topbar .sub{color:var(--muted);font-size:11.5px;margin-top:2px;}
+    .topbar .sub{color:var(--muted);font-size:11px;margin-top:2px;}
     .topbar .spacer{flex:1;}
-    #boot-log{width:100%;font-size:11.5px;padding:8px 13px;border-radius:11px;background:var(--panel);border:1px solid var(--line);color:var(--muted);margin-bottom:12px;display:none;}
+    #boot-log{width:100%;font-size:11px;padding:8px 13px;border-radius:10px;background:var(--panel);border:1px solid var(--line);color:var(--muted);margin-bottom:12px;display:none;}
     #boot-log.show{display:block;}
     #boot-log.err{background:rgba(255,69,58,.09);border-color:rgba(255,69,58,.35);color:#ffabb5;}
     #boot-log.ok{background:rgba(50,215,75,.08);border-color:rgba(50,215,75,.32);color:#8af0c6;}
@@ -179,12 +183,12 @@
     button{
       /* HIG Regular 控件高度 28px；圆角 6px（小控件标准，原 10px 偏 iOS） */
       min-height:28px;padding:6px 14px;border:0;border-radius:6px;background:var(--accent-grad);color:#fff;cursor:pointer;
-      font-size:12px;font-weight:600;font-family:inherit;letter-spacing:.01em;
+      font-size:12px;font-weight:600;font-family:inherit;
       transition:filter .12s,box-shadow .12s;
       box-shadow:0 1px 4px rgba(0,0,0,.22);
     }
     /* HIG：原生按钮悬停只提亮、不上移（translateY 是 iOS 触感语言） */
-    button:hover{filter:brightness(1.1);box-shadow:0 2px 8px rgba(10,132,255,.28);}
+    button:hover{filter:brightness(1.1);box-shadow:0 1px 3px rgba(0,0,0,.24);}
     button:active{filter:brightness(.95);}
     button:disabled{opacity:.4;cursor:not-allowed;filter:none;box-shadow:none;}
     /* 键盘焦点环：HIG 要求键盘可达（原来完全没有，Tab 时看不到位置） */
@@ -270,24 +274,24 @@
       background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;position:relative;overflow:hidden;
       transition:border-color .2s,transform .2s,background .2s;
     }
-    .card:hover{border-color:var(--line-strong);background:rgba(255,255,255,.045);transform:translateY(-1px);}
-    .card::before{content:"";position:absolute;top:0;left:14px;right:14px;height:2px;border-radius:2px;background:linear-gradient(90deg,transparent,rgba(10,132,255,.55),transparent);}
-    .card .label{color:var(--muted);font-size:11px;margin-bottom:7px;letter-spacing:.04em;font-weight:600;}
-    .card .value{font-size:23px;font-weight:800;letter-spacing:-.6px;font-variant-numeric:tabular-nums;}
+    .card:hover{border-color:var(--line-strong);background:rgba(255,255,255,.045);}
+    .card::before{content:"";position:absolute;top:0;left:14px;right:14px;height:2px;border-radius:6px;background:linear-gradient(90deg,transparent,rgba(10,132,255,.55),transparent);}
+    .card .label{color:var(--muted);font-size:11px;margin-bottom:7px;font-weight:600;}
+    .card .value{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;}
     .card .value.green{color:var(--green);} .card .value.blue{color:var(--blue);} .card .value.amber{color:var(--amber);} .card .value.purple{color:var(--purple);}
     .card .meta{color:var(--muted);font-size:11px;margin-top:5px;line-height:1.45;}
     .panel{
       background:var(--panel);
       border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow-sm);
     }
-    .panel h2{font-size:14px;margin:0 0 13px;display:flex;align-items:center;gap:8px;font-weight:700;letter-spacing:.005em;}
+    .panel h2{font-size:13px;margin:0 0 13px;display:flex;align-items:center;gap:8px;font-weight:600;}
     .panel h2 .tag{font-size:10px;color:var(--muted);font-weight:400;font-family:ui-monospace,Menlo,monospace;}
 
-    .budget-bar{position:relative;height:24px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:9px;overflow:hidden;margin-bottom:10px;}
+    .budget-bar{position:relative;height:24px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:6px;overflow:hidden;margin-bottom:10px;}
     .budget-fill{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,rgba(50,215,75,.4),rgba(50,215,75,.8));transition:width .4s;box-shadow:0 0 14px rgba(50,215,75,.3);}
     .budget-txt{position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:11px;color:var(--fg);z-index:1;}
     .mini-input{
-      background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:9px;color:var(--fg);
+      background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:6px;color:var(--fg);
       padding:7px 11px;font-size:12px;outline:none;font-family:inherit;transition:border-color .15s,box-shadow .15s;
     }
     .mini-input:focus{border-color:rgba(10,132,255,.55);box-shadow:0 0 0 3px rgba(10,132,255,.14);}
@@ -299,10 +303,10 @@
        表现为昵称和 UID 全变省略号。收拢后 .info 恢复到 ~118px。 */
     .acc-menu{
       position:fixed;z-index:120;min-width:130px;padding:5px;
-      background:var(--panel-solid);border:1px solid var(--line-strong);border-radius:11px;
+      background:var(--panel-solid);border:1px solid var(--line-strong);border-radius:10px;
       box-shadow:var(--shadow-md);display:flex;flex-direction:column;gap:2px;
     }
-    .acc-menu .mi{padding:7px 10px;border-radius:8px;font-size:12px;cursor:pointer;white-space:nowrap;color:var(--fg);}
+    .acc-menu .mi{padding:7px 10px;border-radius:6px;font-size:12px;cursor:pointer;white-space:nowrap;color:var(--fg);}
     .acc-menu .mi:hover{background:rgba(10,132,255,.14);}
     .acc-menu .mi.danger{color:var(--red);}
     .acc-menu .mi.danger:hover{background:rgba(255,90,90,.14);}
@@ -319,42 +323,42 @@
     .ring::after{content:"";position:absolute;inset:8px;border-radius:50%;background:var(--card-solid);}
     .ring .rt{position:relative;z-index:1;text-align:center;}
     .ring .rt b{font-size:17px;display:block;font-variant-numeric:tabular-nums;}
-    .ring .rt span{font-size:9px;color:var(--muted);}
+    .ring .rt span{font-size:10px;color:var(--muted);}
 
     /* ============ 表格 ============ */
     table{width:100%;border-collapse:collapse;font-size:12px;}
     th,td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--line);}
     th{
-      color:var(--muted);font-weight:700;font-size:10px;letter-spacing:.08em;text-transform:uppercase;
+      color:var(--muted);font-weight:600;font-size:10px;
       background:rgba(10,14,24,.92);position:sticky;top:0;z-index:2;
     }
     td.num{font-variant-numeric:tabular-nums;}
     tr:hover td{background:rgba(10,132,255,.05);}
-    .pill{display:inline-block;padding:2px 9px;border-radius:20px;font-size:10.5px;background:rgba(255,255,255,.05);color:var(--fg);border:1px solid var(--line);}
+    .pill{display:inline-block;padding:2px 9px;border-radius:12px;font-size:11px;background:rgba(255,255,255,.05);color:var(--fg);border:1px solid var(--line);}
     .pill.gift{background:rgba(90,162,255,.13);color:#9cc4ff;border-color:rgba(90,162,255,.35);}
     .pill.trial{background:rgba(255,214,10,.13);color:var(--amber);border-color:rgba(255,214,10,.35);}
     .soon{color:var(--red);font-weight:600;}
-    .perm-denied{color:var(--amber);font-weight:600;font-size:11.5px;}
+    .perm-denied{color:var(--amber);font-weight:600;font-size:11px;}
     .pool-suggest{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px;padding:9px 12px;border-radius:10px;background:rgba(255,159,10,.10);border:1px solid rgba(255,159,10,.35);font-size:12px;color:var(--text);}
     .pool-suggest .mini{margin-left:auto;}
-    .pool-cur{display:inline-block;padding:1px 7px;border-radius:8px;background:rgba(50,215,75,.16);color:var(--green);font-size:10px;font-weight:600;vertical-align:1px;}
+    .pool-cur{display:inline-block;padding:1px 7px;border-radius:6px;background:rgba(50,215,75,.16);color:var(--green);font-size:10px;font-weight:600;vertical-align:1px;}
     .ok{color:var(--green);}
-    .bar{height:6px;background:rgba(255,255,255,.06);border-radius:4px;margin-top:4px;overflow:hidden;}
-    .bar>i{display:block;height:100%;background:var(--accent-grad);border-radius:4px;box-shadow:0 0 8px rgba(10,132,255,.4);}
+    .bar{height:6px;background:rgba(255,255,255,.06);border-radius:6px;margin-top:4px;overflow:hidden;}
+    .bar>i{display:block;height:100%;background:var(--accent-grad);border-radius:6px;box-shadow:0 0 8px rgba(10,132,255,.4);}
     .kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:4px 18px;}
     .kv .item{display:flex;justify-content:space-between;border-bottom:1px dashed var(--line);padding:5px 0;font-size:12px;gap:10px;}
     .kv .item .k{color:var(--muted);flex-shrink:0;}
     .kv .item .v{font-weight:600;text-align:right;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;}
     .memo{
-      background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:11px;padding:13px;
+      background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;padding:13px;
       font-size:12px;line-height:1.7;white-space:pre-wrap;max-height:220px;overflow:auto;color:#c6cfe4;
     }
-    .trend-info{display:flex;gap:18px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);align-items:center;}
+    .trend-info{display:flex;gap:18px;flex-wrap:wrap;font-size:11px;color:var(--muted);align-items:center;}
     .trend-info b{color:var(--fg);font-variant-numeric:tabular-nums;}
 
     /* ============ API 管理 ============ */
     .cur-bar{
-      background:rgba(50,215,75,.07);border:1px solid rgba(50,215,75,.3);border-radius:11px;
+      background:rgba(50,215,75,.07);border:1px solid rgba(50,215,75,.3);border-radius:10px;
       padding:9px 13px;font-size:12px;margin-bottom:11px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;
     }
     .cur-bar b{color:var(--green);}
@@ -365,20 +369,20 @@
     }
     .api-row:hover{border-color:var(--line-strong);background:rgba(255,255,255,.045);}
     .api-row .av{
-      width:36px;height:36px;border-radius:11px;background:rgba(10,132,255,.12);border:1px solid rgba(10,132,255,.3);
-      display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;color:var(--purple);flex-shrink:0;
+      width:36px;height:36px;border-radius:10px;background:rgba(10,132,255,.12);border:1px solid rgba(10,132,255,.3);
+      display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px;color:var(--purple);flex-shrink:0;
     }
     .api-row .info{flex:1;min-width:0;}
     .api-row .info .n{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;}
     .api-row .info .s{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
     .api-row .ops{display:flex;gap:6px;flex-shrink:0;}
-    .api-row .tst{font-size:10.5px;margin-top:3px;}
+    .api-row .tst{font-size:11px;margin-top:3px;}
     .api-row .tst.ok{color:var(--green);} .api-row .tst.err{color:var(--red);}
-    .mini{padding:4px 11px;border:0;border-radius:8px;background:var(--accent-grad);color:#fff;cursor:pointer;font-size:11px;font-weight:600;font-family:inherit;transition:filter .15s,transform .15s;}
+    .mini{padding:4px 11px;border:0;border-radius:6px;background:var(--accent-grad);color:#fff;cursor:pointer;font-size:11px;font-weight:600;font-family:inherit;transition:filter .15s,transform .15s;}
     .mini:hover{filter:brightness(1.08);}
     .mini.secondary{background:rgba(255,255,255,.05);color:var(--fg);font-weight:500;border:1px solid var(--line-strong);}
     .mini.secondary:hover{background:rgba(10,132,255,.12);border-color:rgba(10,132,255,.4);}
-    .badge{font-size:9.5px;padding:1px 8px;border-radius:20px;background:rgba(255,255,255,.05);color:var(--muted);border:1px solid var(--line);}
+    .badge{font-size:10px;padding:1px 8px;border-radius:12px;background:rgba(255,255,255,.05);color:var(--muted);border:1px solid var(--line);}
     .badge.cur{background:rgba(50,215,75,.14);color:var(--green);border:1px solid rgba(50,215,75,.4);}
     .badge.builtin{background:rgba(90,162,255,.13);color:#9cc4ff;border-color:rgba(90,162,255,.35);}
     .key-sec{font-family:ui-monospace,Menlo,monospace;font-size:11px;background:rgba(0,0,0,.32);border:1px solid var(--line);padding:1px 7px;border-radius:6px;white-space:nowrap;}
@@ -386,7 +390,7 @@
     .key-sec .mid{color:#8b949e;filter:blur(5px);transition:filter .18s ease;user-select:none;}
     .key-sec .mid.show{filter:none;color:rgba(255,255,255,.85);user-select:text;}
     .eye-global{
-      background:none;border:1px solid var(--line-strong);border-radius:9px;cursor:pointer;font-size:13px;line-height:1;
+      background:none;border:1px solid var(--line-strong);border-radius:6px;cursor:pointer;font-size:13px;line-height:1;
       padding:3px 9px 4px;opacity:.85;transition:opacity .15s,border-color .15s,color .15s;vertical-align:middle;color:var(--fg);
     }
     .eye-global:hover{opacity:1;border-color:var(--accent);color:var(--accent);}
@@ -399,9 +403,9 @@
     .privacy-text.show{filter:none;user-select:text;}
 
     /* ============ 表单 / 弹窗 ============ */
-    .modal-err{color:var(--red);font-size:11.5px;margin-top:2px;}
+    .modal-err{color:var(--red);font-size:11px;margin-top:2px;}
     input{
-      background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:9px;color:var(--fg);
+      background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:6px;color:var(--fg);
       padding:8px 10px;font-size:12px;width:100%;box-sizing:border-box;margin-top:4px;font-family:inherit;
       transition:border-color .15s,box-shadow .15s;
     }
@@ -411,41 +415,41 @@
     .modal.show{display:flex;}
     .modal-box{
       width:min(700px,92vw);max-height:86vh;background:var(--panel-solid);border:1px solid var(--line-strong);
-      border-radius:18px;display:flex;flex-direction:column;box-shadow:var(--shadow-md),0 0 60px rgba(10,132,255,.12);
+      border-radius:12px;display:flex;flex-direction:column;box-shadow:var(--shadow-md),0 0 60px rgba(10,132,255,.12);
     }
-    .modal-head{display:flex;align-items:center;justify-content:space-between;padding:13px 17px;border-bottom:1px solid var(--line);font-weight:700;font-size:14px;}
-    .modal-head button{background:transparent;color:var(--muted);padding:2px 8px;font-size:18px;box-shadow:none;}
+    .modal-head{display:flex;align-items:center;justify-content:space-between;padding:13px 17px;border-bottom:1px solid var(--line);font-weight:600;font-size:13px;}
+    .modal-head button{background:transparent;color:var(--muted);padding:2px 8px;font-size:17px;box-shadow:none;}
     .modal-head button:hover{color:var(--fg);transform:none;}
     #report-out{
-      flex:1;min-height:300px;margin:12px 17px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:11px;
-      color:#c6cfe4;font-size:11.5px;padding:13px;resize:none;font-family:ui-monospace,Menlo,monospace;white-space:pre;overflow:auto;
+      flex:1;min-height:300px;margin:12px 17px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;
+      color:#c6cfe4;font-size:11px;padding:13px;resize:none;font-family:ui-monospace,Menlo,monospace;white-space:pre;overflow:auto;
     }
     .modal-foot{display:flex;gap:10px;justify-content:flex-end;padding:0 17px 15px;}
 
     /* ============ 签到时间线 / 记忆 ============ */
     .timeline{display:flex;gap:7px;flex-wrap:wrap;margin-top:6px;}
-    .chip{font-size:10.5px;padding:4px 10px;border-radius:20px;background:rgba(255,255,255,.04);border:1px solid var(--line);font-variant-numeric:tabular-nums;}
+    .chip{font-size:11px;padding:4px 10px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--line);font-variant-numeric:tabular-nums;}
     .chip.done{background:rgba(50,215,75,.1);border-color:rgba(50,215,75,.4);color:var(--green);}
-    .chip.today{background:rgba(10,132,255,.16);border-color:rgba(10,132,255,.5);color:#c3b8ff;font-weight:700;box-shadow:0 0 10px rgba(10,132,255,.2);}
-    pre{background:rgba(0,0,0,.3);padding:13px;border-radius:11px;overflow:auto;max-height:220px;font-size:11px;margin:0;white-space:pre-wrap;word-break:break-all;border:1px solid var(--line);}
+    .chip.today{background:rgba(10,132,255,.16);border-color:rgba(10,132,255,.5);color:#c3b8ff;font-weight:600;box-shadow:0 0 10px rgba(10,132,255,.2);}
+    pre{background:rgba(0,0,0,.3);padding:13px;border-radius:10px;overflow:auto;max-height:220px;font-size:11px;margin:0;white-space:pre-wrap;word-break:break-all;border:1px solid var(--line);}
     .empty{color:var(--muted);font-size:12px;padding:6px 0;}
     .note{color:var(--red);font-size:11px;margin-top:8px;}
     .note.ok{color:var(--amber);}
     /* 30 天内到期：摘要行 + 紧凑日期芯片（v0.6.10） */
     .exp-sum{color:var(--amber);font-size:11px;margin-bottom:6px;}
-    .exp-sum b{font-weight:700;}
+    .exp-sum b{font-weight:600;}
     .exp-chips{display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
-    .exp-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:7px;font-size:10.5px;background:rgba(255,159,10,.10);border:1px solid rgba(255,159,10,.28);color:var(--amber);font-variant-numeric:tabular-nums;}
-    .exp-chip b{font-weight:700;color:#ffd48a;}
+    .exp-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:6px;font-size:11px;background:rgba(255,159,10,.10);border:1px solid rgba(255,159,10,.28);color:var(--amber);font-variant-numeric:tabular-nums;}
+    .exp-chip b{font-weight:600;color:#ffd48a;}
     .exp-chip.urgent{background:rgba(255,77,79,.12);border-color:rgba(255,77,79,.4);color:#ff8a8d;}
     .exp-chip.urgent b{color:#ffb3b5;}
-    .exp-toggle{cursor:pointer;font-size:10.5px;color:var(--muted);padding:2px 6px;border-radius:7px;border:1px dashed var(--line);user-select:none;}
+    .exp-toggle{cursor:pointer;font-size:11px;color:var(--muted);padding:2px 6px;border-radius:6px;border:1px dashed var(--line);user-select:none;}
     .exp-toggle:hover{color:var(--amber);border-color:rgba(255,159,10,.4);}
-    .section-title{font-size:11px;color:var(--muted);margin:22px 4px 9px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;display:flex;align-items:center;gap:8px;}
+    .section-title{font-size:11px;color:var(--muted);margin:22px 4px 9px;font-weight:600;display:flex;align-items:center;gap:8px;}
     .section-title::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent);}
-    .sec{margin:8px 0;border:1px solid var(--line);border-radius:11px;overflow:hidden;background:rgba(0,0,0,.22);}
+    .sec{margin:8px 0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:rgba(0,0,0,.22);}
     .sec>summary{
-      cursor:pointer;padding:9px 13px;font-size:12.5px;font-weight:600;background:rgba(255,255,255,.025);
+      cursor:pointer;padding:9px 13px;font-size:12px;font-weight:600;background:rgba(255,255,255,.025);
       list-style:none;display:flex;align-items:center;gap:6px;transition:background .15s;
     }
     .sec>summary:hover{background:rgba(10,132,255,.08);}
@@ -456,35 +460,35 @@
 
     /* ============ 到期时间轴 ============ */
     .axis{margin-bottom:14px;}
-    .axis-track{position:relative;height:58px;background:rgba(0,0,0,.24);border:1px solid var(--line);border-radius:11px;}
-    .axis-line{position:absolute;left:6%;right:6%;top:30px;height:2px;background:linear-gradient(90deg,rgba(10,132,255,.25),rgba(10,132,255,.1));border-radius:2px;}
+    .axis-track{position:relative;height:58px;background:rgba(0,0,0,.24);border:1px solid var(--line);border-radius:10px;}
+    .axis-line{position:absolute;left:6%;right:6%;top:30px;height:2px;background:linear-gradient(90deg,rgba(10,132,255,.25),rgba(10,132,255,.1));border-radius:6px;}
     .axis-dot{position:absolute;top:18px;transform:translateX(-50%);text-align:center;cursor:default;}
     .axis-dot .pt{
       width:11px;height:11px;border-radius:50%;background:var(--green);margin:0 auto;border:2px solid var(--bg);
       box-shadow:0 0 0 2px rgba(50,215,75,.3),0 0 10px rgba(50,215,75,.4);
     }
     .axis-dot.near .pt{background:var(--red);box-shadow:0 0 0 2px rgba(255,69,58,.35),0 0 10px rgba(255,69,58,.4);}
-    .axis-dot .d{display:block;font-size:9.5px;margin-top:4px;color:var(--muted);white-space:nowrap;}
+    .axis-dot .d{display:block;font-size:10px;margin-top:4px;color:var(--muted);white-space:nowrap;}
     .axis-dot.near .d{color:var(--red);font-weight:600;}
-    .axis-end{position:absolute;top:38px;font-size:9px;color:var(--muted);}
+    .axis-end{position:absolute;top:38px;font-size:10px;color:var(--muted);}
     .axis-end.l{left:6%;transform:translateX(-50%);}
     .axis-end.r{right:6%;transform:translateX(50%);}
     .tl-dl{width:64px;text-align:right;font-weight:600;font-variant-numeric:tabular-nums;}
     .tl-dl.red{color:var(--red);} .tl-dl.amber{color:var(--amber);} .tl-dl.green{color:var(--green);}
     .mem-card{border:1px solid var(--line);border-radius:12px;padding:11px 13px;margin:8px 0;background:rgba(0,0,0,.22);}
-    .mem-head{font-size:13px;} .mem-head b{font-weight:700;}
+    .mem-head{font-size:13px;} .mem-head b{font-weight:600;}
 
     /* ============ 横幅 / Toast ============ */
     .banner{
       background:rgba(50,215,75,.07);border:1px solid rgba(50,215,75,.4);color:#bff0dc;
-      padding:12px 15px;border-radius:13px;margin-bottom:14px;display:none;align-items:center;gap:12px;
+      padding:12px 15px;border-radius:12px;margin-bottom:14px;display:none;align-items:center;gap:12px;
       backdrop-filter:blur(10px);
     }
     .banner.show{display:flex;}
     .banner button{margin-left:auto;}
     .toast{
       position:fixed;right:18px;bottom:18px;max-width:340px;background:rgba(24,30,48,.92);backdrop-filter:blur(14px);
-      border:1px solid var(--line-strong);padding:12px 17px;border-radius:13px;font-size:13px;line-height:1.5;
+      border:1px solid var(--line-strong);padding:12px 17px;border-radius:12px;font-size:13px;line-height:1.5;
       opacity:0;transform:translateY(8px);transition:opacity .25s,transform .25s;pointer-events:none;z-index:60;
       box-shadow:var(--shadow-md);
     }
@@ -500,12 +504,12 @@
     .bk-row:hover{border-color:var(--line-strong);}
     .bk-dot{width:8px;height:8px;border-radius:50%;background:var(--accent-grad);flex-shrink:0;box-shadow:0 0 8px rgba(10,132,255,.5);}
     .bk-info{flex:1;min-width:0;}
-    .bk-t{font-size:12.5px;font-weight:600;display:flex;align-items:center;gap:6px;}
-    .bk-s{font-size:10.5px;color:var(--muted);margin-top:2px;}
+    .bk-t{font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px;}
+    .bk-s{font-size:11px;color:var(--muted);margin-top:2px;}
     .bk-latest{background:rgba(50,215,75,.14);color:var(--green);border-color:rgba(50,215,75,.4);}
     #bk-list{overflow:auto;flex:1;min-height:200px;padding:13px 17px;}
     #bk-detail-tree{
-      flex:1;min-height:200px;margin:12px 17px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:11px;
+      flex:1;min-height:200px;margin:12px 17px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;
       color:#c6cfe4;font-size:11px;padding:13px;overflow:auto;white-space:pre;font-family:ui-monospace,Menlo,monospace;line-height:1.6;
     }
     #bk-detail-kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;padding:13px 17px 0;}
@@ -521,39 +525,39 @@
       border:1px solid rgba(10,132,255,.25);box-shadow:var(--shadow-sm);
     }
     .buddy-avatar{
-      width:80px;height:80px;border-radius:20px;background:rgba(185,156,255,.13);border:1px solid rgba(185,156,255,.35);
-      display:flex;align-items:center;justify-content:center;font-size:44px;flex-shrink:0;
-      box-shadow:0 6px 22px rgba(10,132,255,.22);
+      width:80px;height:80px;border-radius:12px;background:rgba(185,156,255,.13);border:1px solid rgba(185,156,255,.35);
+      display:flex;align-items:center;justify-content:center;font-size:40px;flex-shrink:0;
+      box-shadow:0 1px 3px rgba(0,0,0,.24);
     }
     .buddy-avatar.traveling{animation:buddy-bob 1.6s ease-in-out infinite;}
     .buddy-avatar.arrived{background:rgba(50,215,75,.13);border-color:rgba(50,215,75,.5);box-shadow:0 0 26px rgba(50,215,75,.4);animation:buddy-glow 2s ease-in-out infinite;}
     @keyframes buddy-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
     @keyframes buddy-glow{0%,100%{box-shadow:0 0 18px rgba(50,215,75,.35)}50%{box-shadow:0 0 34px rgba(50,215,75,.65)}}
     .buddy-state-info{flex:1;min-width:0;}
-    .buddy-state-info .st-tag{display:inline-block;font-size:11px;font-weight:700;padding:3px 12px;border-radius:20px;margin-bottom:8px;}
+    .buddy-state-info .st-tag{display:inline-block;font-size:11px;font-weight:600;padding:3px 12px;border-radius:12px;margin-bottom:8px;}
     .st-tag.idle{background:rgba(138,146,171,.16);color:var(--muted);}
     .st-tag.traveling{background:rgba(90,162,255,.15);color:#9cc4ff;}
     .st-tag.arrived{background:rgba(50,215,75,.16);color:var(--green);}
-    .buddy-state-info .loc{font-size:20px;font-weight:800;letter-spacing:-.3px;margin-bottom:4px;}
+    .buddy-state-info .loc{font-size:17px;font-weight:600;margin-bottom:4px;}
     .buddy-state-info .desc{font-size:12px;color:var(--muted);line-height:1.6;}
-    .buddy-countdown{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:#9cc4ff;font-variant-numeric:tabular-nums;}
+    .buddy-countdown{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:#9cc4ff;font-variant-numeric:tabular-nums;}
     .buddy-actions{display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;}
     .buddy-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:14px 0 4px;}
     @media(max-width:900px){.buddy-metrics{grid-template-columns:repeat(2,minmax(0,1fr));}}
-    .buddy-metrics .card .value{font-size:19px;}
+    .buddy-metrics .card .value{font-size:17px;}
     .buddy-locs{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin-top:6px;}
     .buddy-loc{
-      background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:13px;padding:12px 14px;cursor:pointer;
+      background:rgba(255,255,255,.03);border:1px solid var(--line);border-radius:12px;padding:12px 14px;cursor:pointer;
       transition:border-color .18s,transform .18s,background .18s;
     }
-    .buddy-loc:hover{border-color:rgba(10,132,255,.5);transform:translateY(-2px);background:rgba(10,132,255,.07);box-shadow:0 6px 18px rgba(10,132,255,.15);}
-    .buddy-loc .ln{font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:6px;}
+    .buddy-loc:hover{border-color:rgba(10,132,255,.5);transform:translateY(-2px);background:rgba(10,132,255,.07);box-shadow:0 1px 3px rgba(0,0,0,.24);}
+    .buddy-loc .ln{font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:6px;}
     .buddy-loc .lm{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.5;}
-    .buddy-loc .lr{font-size:12px;font-weight:700;color:var(--green);margin-top:6px;font-variant-numeric:tabular-nums;}
-    .buddy-loc .lr small{color:var(--muted);font-weight:400;font-size:10.5px;}
+    .buddy-loc .lr{font-size:12px;font-weight:600;color:var(--green);margin-top:6px;font-variant-numeric:tabular-nums;}
+    .buddy-loc .lr small{color:var(--muted);font-weight:400;font-size:11px;}
     .buddy-log{
-      max-height:220px;overflow:auto;background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:11px;
-      padding:11px 13px;font-size:11.5px;line-height:1.5;
+      max-height:220px;overflow:auto;background:rgba(0,0,0,.28);border:1px solid var(--line);border-radius:10px;
+      padding:11px 13px;font-size:11px;line-height:1.5;
     }
     .buddy-log .line{word-break:break-all;}
     .buddy-log .t{color:var(--muted);font-family:ui-monospace,Menlo,monospace;font-size:10px;margin-right:6px;}
@@ -561,26 +565,26 @@
 
     /* ============ 右上角历史消息 ============ */
     .notify-wrap{position:relative;display:inline-block;}
-    .notify-btn{padding:6px 10px;font-size:16px;line-height:1;}
+    .notify-btn{padding:6px 10px;font-size:15px;line-height:1;}
     .notify-badge{
-      position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;
-      background:linear-gradient(135deg,#ff453a,#ff8f6b);color:#fff;font-size:10px;font-weight:700;
-      display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(255,69,58,.5);
+      position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:6px;
+      background:#ff453a;color:#fff;font-size:10px;font-weight:600;
+      display:flex;align-items:center;justify-content:center;box-shadow:0 1px 3px rgba(0,0,0,.24);
     }
     .notify-badge:empty,.notify-badge[data-count="0"]{display:none;}
     .notify-dropdown{
       display:none;position:absolute;top:calc(100% + 8px);right:0;width:min(360px,92vw);max-height:420px;
-      background:var(--panel-solid);border:1px solid var(--line-strong);border-radius:15px;
+      background:var(--panel-solid);border:1px solid var(--line-strong);border-radius:12px;
       box-shadow:var(--shadow-md);z-index:70;overflow:hidden;flex-direction:column;
     }
     .notify-dropdown.show{display:flex;}
     /* 顶栏「⋯ 更多」下拉（v0.6.19 界面瘦身）：把低频操���从顶栏收进来，
        顶栏从 8 个同权重按钮降到 4 个，主操作不再被淹没。 */
     .more-dropdown{width:190px;padding:5px;}
-    .more-item{padding:8px 11px;border-radius:9px;font-size:12.5px;color:var(--fg);cursor:pointer;transition:background .12s;}
+    .more-item{padding:8px 11px;border-radius:6px;font-size:12px;color:var(--fg);cursor:pointer;transition:background .12s;}
     .more-item:hover{background:rgba(10,132,255,.12);}
     .more-sep{height:1px;background:var(--line);margin:5px 8px;}
-    .notify-head{display:flex;align-items:center;justify-content:space-between;padding:11px 13px;border-bottom:1px solid var(--line);font-size:12px;font-weight:700;color:var(--fg);}
+    .notify-head{display:flex;align-items:center;justify-content:space-between;padding:11px 13px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600;color:var(--fg);}
     .notify-clear{color:var(--muted);cursor:pointer;font-weight:500;}
     .notify-clear:hover{color:var(--red);}
     .notify-list{flex:1;overflow-y:auto;padding:6px;}
@@ -595,9 +599,9 @@
     .notify-detail.show{display:flex;}
     .notify-detail-box{
       width:min(520px,92vw);max-height:80vh;background:var(--panel-solid);border:1px solid var(--line-strong);
-      border-radius:18px;padding:15px 17px;display:flex;flex-direction:column;box-shadow:var(--shadow-md);
+      border-radius:12px;padding:15px 17px;display:flex;flex-direction:column;box-shadow:var(--shadow-md);
     }
-    .notify-detail-head{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:700;margin-bottom:8px;}
+    .notify-detail-head{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;margin-bottom:8px;}
     .notify-detail-body{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.7;color:#c6cfe4;overflow:auto;max-height:60vh;}
   </style>
 </head>
@@ -606,7 +610,7 @@
   <aside class="sidebar">
     <h3>当前登录</h3>
     <div class="me" id="me-card">
-      <div class="av" id="me-av">👤</div>
+      <div class="av" id="me-av"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.5" r="2.6"/><path d="M3 14a5 5 0 0 1 10 0"/></svg></div>
       <div class="me-info">
         <div class="nm" id="me-nm">加载中…</div>
         <div class="id" id="me-id"></div>
@@ -617,11 +621,11 @@
     <h3>已登记账号</h3>
     <div id="acc-list"><div class="empty">加载中…</div></div>
     <div style="margin:6px 6px 10px;display:flex;gap:8px;">
-      <button class="mini" style="flex:1;justify-content:center;" onclick="saveCurrentLogin()" title="把官方客户端当前登录的账号登录态（含 token）保存到中枢，便于切换/备份">💾 保存当前登录态</button>
+      <button class="mini" style="flex:1;justify-content:center;" onclick="saveCurrentLogin()" title="把官方客户端当前登录的账号登录态（含 token）保存到中枢，便于切换/备份"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h8l2 2v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3z"/><path d="M6 3v4h4V3M6 13v-3h4v3"/></svg> 保存当前登录态</button>
       <button class="mini secondary" style="justify-content:center;" onclick="openBackups()" title="查看历史备份">历史</button>
     </div>
     <div style="margin:0 6px 12px;display:flex;gap:8px;">
-      <button class="mini secondary" style="flex:1;justify-content:center;" onclick="backupAll()">📦 备份所有账号</button>
+      <button class="mini secondary" style="flex:1;justify-content:center;" onclick="backupAll()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l6 3v6l-6 3-6-3V5l6-3z"/><path d="M2 5l6 3 6-3M8 8v6"/></svg> 备份所有账号</button>
     </div>
 
     <h3>本地数据目录</h3>
@@ -631,13 +635,13 @@
   <!-- 主区 -->
   <main class="main">
     <div class="tabs-bar" id="tabs-bar">
-      <button class="tab-btn active" data-tab="account" onclick="showTab('account')">👤 账户</button>
+      <button class="tab-btn active" data-tab="account" onclick="showTab('account')"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5.5" r="2.6"/><path d="M3 14a5 5 0 0 1 10 0"/></svg> 账户</button>
       <button class="tab-btn" data-tab="checkin" onclick="showTab('checkin')">✅ 签到</button>
-      <button class="tab-btn" data-tab="quota" onclick="showTab('quota')">📊 额度</button>
-      <button class="tab-btn" data-tab="health" onclick="showTab('health')">🩺 健康</button>
-      <button class="tab-btn" data-tab="pet" onclick="showTab('pet')">🐾 宠物</button>
-      <button class="tab-btn" data-tab="memory" onclick="showTab('memory')">🧠 记忆</button>
-      <button class="tab-btn" data-tab="tools" onclick="showTab('tools')">🧰 工具</button>
+      <button class="tab-btn" data-tab="quota" onclick="showTab('quota')"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13V8M8 13V4M13 13V6"/></svg> 额度</button>
+      <button class="tab-btn" data-tab="health" onclick="showTab('health')"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1 8h3l2-4 3 8 2-4h4"/></svg> 健康</button>
+      <button class="tab-btn" data-tab="pet" onclick="showTab('pet')"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="1.4"/><circle cx="11" cy="5" r="1.4"/><circle cx="3" cy="9" r="1.4"/><circle cx="13" cy="9" r="1.4"/><path d="M8 9c-2 0-3 1.6-3 3s1.4 2 3 2 3-.6 3-2-1-3-3-3z"/></svg> 宠物</button>
+      <button class="tab-btn" data-tab="memory" onclick="showTab('memory')"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5a3 3 0 0 0-3 3c-1 .5-1.5 1.5-1.5 2.5s.5 2 1.5 2.5a3 3 0 0 0 3 3M10 2.5a3 3 0 0 1 3 3c1 .5 1.5 1.5 1.5 2.5s-.5 2-1.5 2.5a3 3 0 0 1-3 3"/><path d="M8 2v12"/></svg> 记忆</button>
+      <button class="tab-btn" data-tab="tools" onclick="showTab('tools')"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="12" height="7" rx="1.5"/><path d="M6 6V4h4v2M2 9h12"/></svg> 工具</button>
     </div>
     <div class="topbar">
       <div>
@@ -647,7 +651,7 @@
       <div class="spacer"></div>
       <button onclick="refreshAll()">刷新全部</button>
       <button class="secondary" onclick="doCheckinAll()">一键签到</button>
-      <button class="secondary" onclick="buildDailyReport()">📊 战报</button>
+      <button class="secondary" onclick="buildDailyReport()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13V8M8 13V4M13 13V6"/></svg> 战报</button>
       <div class="notify-wrap" id="more-wrap">
         <button class="secondary" id="more-btn" title="更多操作" onclick="toggleMore()">⋯</button>
         <div class="notify-dropdown more-dropdown" id="more-dropdown">
@@ -659,10 +663,10 @@
           <div class="more-item" onclick="closeMore();toggleRawPanel()">原始返回（调试）</div>
         </div>
       </div>
-      <button class="secondary eye-global off" id="eye-global" title="显示所有隐私数据中段（Key/UID/Token 等）" onclick="toggleAllKeys()">👁 隐私</button>
-      <button class="secondary" id="settings-btn" title="设置（WorkBuddy 路径等）" onclick="openSettings()">⚙</button>
+      <button class="secondary eye-global off" id="eye-global" title="显示所有隐私数据中段（Key/UID/Token 等）" onclick="toggleAllKeys()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1 8s2.5-4.5 7-4.5S15 8 15 8s-2.5 4.5-7 4.5S1 8 1 8z"/><circle cx="8" cy="8" r="2"/></svg> 隐私</button>
+      <button class="secondary" id="settings-btn" title="设置（WorkBuddy 路径等）" onclick="openSettings()"><svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6L11 5M5 11l-1.4 1.4"/></svg></button>
       <div class="notify-wrap" id="notify-wrap">
-        <button class="secondary notify-btn" id="notify-btn" title="历史消息" onclick="toggleNotify()">🔔</button>
+        <button class="secondary notify-btn" id="notify-btn" title="历史消息" onclick="toggleNotify()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 13a2 2 0 0 0 4 0M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11z"/></svg></button>
         <span class="notify-badge" id="notify-badge">0</span>
         <div class="notify-dropdown" id="notify-dropdown">
           <div class="notify-head">历史消息 <span class="notify-clear" onclick="clearNotify()">清空</span></div>
@@ -723,9 +727,9 @@
           </table>
         </div>
         <div class="note ok" id="expire-note"></div>
-        <div class="section-title" style="margin:14px 2px 6px;">额度趋势 <span class="tag" style="text-transform:none;letter-spacing:0;">本地记录（每次打开/刷新额度时追加，按日去重）</span></div>
+        <div class="section-title" style="margin:14px 2px 6px;">额度趋势 <span class="tag" style="text-transform:none;">本地记录（每次打开/刷新额度时追加，按日去重）</span></div>
         <div class="trend-info" id="q-trend-info" style="margin-bottom:6px;"></div>
-        <svg id="q-trend" viewBox="0 0 680 130" preserveAspectRatio="none" style="width:100%;height:130px;background:rgba(0,0,0,.24);border:1px solid var(--line);border-radius:11px;"></svg>
+        <svg id="q-trend" viewBox="0 0 680 130" preserveAspectRatio="none" style="width:100%;height:130px;background:rgba(0,0,0,.24);border:1px solid var(--line);border-radius:10px;"></svg>
       </div>
 
       <div class="panel">
@@ -742,11 +746,11 @@
       </div>
     </div>
 
-    <div class="section-title">登录态健康 🩺</div>
+    <div class="section-title">登录态健康 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M1 8h3l2-4 3 8 2-4h4"/></svg></div>
     <div class="grid">
       <div class="panel">
-        <div id="issues-list" style="margin-bottom:10px;font-size:11.5px;"><div class="empty">✓ 无待处理问题</div></div>
-        <div id="contract-box" style="margin-bottom:10px;font-size:11.5px;">
+        <div id="issues-list" style="margin-bottom:10px;font-size:11px;"><div class="empty">✓ 无待处理问题</div></div>
+        <div id="contract-box" style="margin-bottom:10px;font-size:11px;">
           <div style="color:var(--muted)">契约自检待运行（启动 12 秒后自动执行）</div>
         </div>
         <div id="events-box" style="margin-bottom:10px;font-size:11px;">
@@ -771,10 +775,10 @@
       </div>
     </div>
 
-    <div class="section-title">全部账号签到 🌐</div>
+    <div class="section-title">全部账号签到 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a10 10 0 0 1 0 12 10 10 0 0 1 0-12z"/></svg></div>
     <div class="grid">
       <div class="panel">
-        <div id="ck-month" style="display:flex;gap:14px;font-size:11.5px;color:var(--muted);margin-bottom:8px;"><span class="empty">暂无本地签到历史（批量签到后自动记录）</span></div>
+        <div id="ck-month" style="display:flex;gap:14px;font-size:11px;color:var(--muted);margin-bottom:8px;"><span class="empty">暂无本地签到历史（批量签到后自动记录）</span></div>
         <h2>全部账号签到 <span class="tag">每个账号用各自登录态签到</span></h2>
         <div style="max-height:300px;overflow:auto;border-radius:10px;">
           <table>
@@ -785,7 +789,7 @@
       </div>
     </div>
 
-    <div class="section-title">全部账号额度 🌐</div>
+    <div class="section-title">全部账号额度 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a10 10 0 0 1 0 12 10 10 0 0 1 0-12z"/></svg></div>
     <div class="grid">
       <div class="panel">
         <h2>全部账号额度 <span class="tag">每个账号用各自登录态查官方计费三接口（覆盖 dashboard 单账号）</span>
@@ -816,7 +820,7 @@
       </div>
     </div>
 
-    <div class="section-title">宠物旅行 🐾</div>
+    <div class="section-title">宠物旅行 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="1.4"/><circle cx="11" cy="5" r="1.4"/><circle cx="3" cy="9" r="1.4"/><circle cx="13" cy="9" r="1.4"/><path d="M8 9c-2 0-3 1.6-3 3s1.4 2 3 2 3-.6 3-2-1-3-3-3z"/></svg></div>
     <div class="grid">
       <div class="panel">
         <h2>我的宠物 <span class="tag" id="buddy-panel-tag">/activity/growth/buddy/travel</span>
@@ -825,7 +829,7 @@
         </h2>
         <div class="buddy-head">
           <div class="buddy-state-hero" style="flex:1;">
-            <div class="buddy-avatar" id="buddy-avatar">🐱</div>
+            <div class="buddy-avatar" id="buddy-avatar"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6L3 2.5l3 2M12 6l1-3.5-3 2"/><path d="M4 6h8a2 2 0 0 1 2 2v3a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V8a2 2 0 0 1 2-2z"/><circle cx="6" cy="9" r=".8" fill="currentColor"/><circle cx="10" cy="9" r=".8" fill="currentColor"/></svg></div>
             <div class="buddy-state-info">
               <span class="st-tag idle" id="buddy-state-tag">加载中…</span>
               <div class="loc" id="buddy-loc">—</div>
@@ -834,9 +838,9 @@
             </div>
           </div>
           <div class="buddy-actions">
-            <button id="btn-buddy-depart" onclick="buddyDepart()" disabled>📤 派出宠物</button>
-            <button id="btn-buddy-claim" class="secondary" style="background:linear-gradient(135deg,#2bbf81,#32d74b);border:0;color:#04120c;font-weight:700;" onclick="buddyClaim()" disabled>🎁 领取奖励</button>
-            <button class="secondary" onclick="loadBuddy()">🔄 刷新</button>
+            <button id="btn-buddy-depart" onclick="buddyDepart()" disabled><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V3M5 6l3-3 3 3M3 13h10"/></svg> 派出宠物</button>
+            <button id="btn-buddy-claim" class="secondary" style="background:#32d74b;border:0;color:#04120c;font-weight:600;" onclick="buddyClaim()" disabled><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="12" height="7.5" rx="1"/><path d="M8 6v7.5M2 9.2h12M6 6a2 2 0 1 1 2-2 2 2 0 1 1 2 2"/></svg> 领取奖励</button>
+            <button class="secondary" onclick="loadBuddy()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg> 刷新</button>
           </div>
         </div>
 
@@ -853,23 +857,23 @@
         <div class="section-title" style="margin:16px 2px 6px;">操作日志</div>
         <div class="buddy-log" id="buddy-log"><span class="empty">暂无记录</span></div>
 
-        <div class="section-title" style="margin:18px 2px 8px;">全部账号宠物 🌐 <span class="tag" style="font-size:10px;color:var(--muted);font-weight:400;">每个账号用各自登录态分别请求</span></div>
+        <div class="section-title" style="margin:18px 2px 8px;">全部账号宠物 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a10 10 0 0 1 0 12 10 10 0 0 1 0-12z"/></svg> <span class="tag" style="font-size:10px;color:var(--muted);font-weight:400;">每个账号用各自登录态分别请求</span></div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
           <span style="font-size:12px;color:var(--muted);">派出到默认地点（与上方宠物面板一致）</span>
-          <button id="btn-buddy-depart-all" onclick="buddyDepartAll()">📤 一键派出全部</button>
-          <button id="btn-buddy-claim-all" class="secondary" style="background:linear-gradient(135deg,#2bbf81,#32d74b);border:0;color:#04120c;font-weight:700;" onclick="buddyClaimAll()">🎁 一键领取全部</button>
-          <button class="secondary" onclick="refreshBuddyAll()">🔄 刷新</button>
+          <button id="btn-buddy-depart-all" onclick="buddyDepartAll()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V3M5 6l3-3 3 3M3 13h10"/></svg> 一键派出全部</button>
+          <button id="btn-buddy-claim-all" class="secondary" style="background:#32d74b;border:0;color:#04120c;font-weight:600;" onclick="buddyClaimAll()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="12" height="7.5" rx="1"/><path d="M8 6v7.5M2 9.2h12M6 6a2 2 0 1 1 2-2 2 2 0 1 1 2 2"/></svg> 一键领取全部</button>
+          <button class="secondary" onclick="refreshBuddyAll()"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3"/></svg> 刷新</button>
         </div>
         <div style="max-height:320px;overflow:auto;border-radius:10px;">
           <table>
             <thead><tr><th>账号</th><th>状态</th><th>地点</th><th>收益</th><th class="num">到达</th><th>操作</th></tr></thead>
-            <tbody id="buddy-all-tbody"><tr><td colspan="6" class="empty">点击「🐾 宠物」加载全部账号宠物状态</td></tr></tbody>
+            <tbody id="buddy-all-tbody"><tr><td colspan="6" class="empty">点击「<svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="1.4"/><circle cx="11" cy="5" r="1.4"/><circle cx="3" cy="9" r="1.4"/><circle cx="13" cy="9" r="1.4"/><path d="M8 9c-2 0-3 1.6-3 3s1.4 2 3 2 3-.6 3-2-1-3-3-3z"/></svg> 宠物」加载全部账号宠物状态</td></tr></tbody>
           </table>
         </div>
       </div>
     </div>
 
-    <div class="section-title">宠物能量 · 盲盒抽奖 🎁</div>
+    <div class="section-title">宠物能量 · 盲盒抽奖 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="12" height="7.5" rx="1"/><path d="M8 6v7.5M2 9.2h12M6 6a2 2 0 1 1 2-2 2 2 0 1 1 2 2"/></svg></div>
     <div class="grid">
       <div class="panel">
         <h2>全部账号宠物能量 <span class="tag">/activity/growth/energy · 满即可抽盲盒解锁新 buddy</span>
@@ -882,7 +886,7 @@
         <div style="max-height:340px;overflow:auto;border-radius:10px;">
           <table>
             <thead><tr><th>账号</th><th class="num">当前能量</th><th class="num">每抽消耗</th><th class="num">可抽</th><th>状态</th><th>操作</th></tr></thead>
-            <tbody id="pet-energy-tbody"><tr><td colspan="6" class="empty">点击「🐾 宠物」或「查询全部能量」加载各账号宠物能量</td></tr></tbody>
+            <tbody id="pet-energy-tbody"><tr><td colspan="6" class="empty">点击「<svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="5" r="1.4"/><circle cx="11" cy="5" r="1.4"/><circle cx="3" cy="9" r="1.4"/><circle cx="13" cy="9" r="1.4"/><path d="M8 9c-2 0-3 1.6-3 3s1.4 2 3 2 3-.6 3-2-1-3-3-3z"/></svg> 宠物」或「查询全部能量」加载各账号宠物能量</td></tr></tbody>
           </table>
         </div>
         <div id="pet-energy-log" class="buddy-log" style="margin-top:10px;display:none;"></div>
@@ -894,7 +898,7 @@
       <div class="panel">
         <h2>AI 记忆画像 <span class="tag">/api/memory/profile</span>
           <span style="flex:1"></span>
-          <button class="mini" onclick="loadMemoryAll()">查询全部账号记忆 🌐</button>
+          <button class="mini" onclick="loadMemoryAll()">查询全部账号记忆 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a10 10 0 0 1 0 12 10 10 0 0 1 0-12z"/></svg></button>
         </h2>
         <div class="kv" id="kv-memory" style="margin-bottom:12px;"><span class="empty">加载中…</span></div>
         <div id="memory-sections"></div>
@@ -907,38 +911,38 @@
       </div>
     </div>
 
-    <div class="section-title">成长任务 🎯</div>
+    <div class="section-title">成长任务 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.5"/><circle cx="8" cy="8" r=".6" fill="currentColor"/></svg></div>
     <div class="grid">
       <div class="panel">
         <h2>成长任务 <span class="tag" id="gt-progress">—</span> <span style="flex:1"></span>
           <button class="mini" onclick="loadGrowthTasks()">加载任务</button></h2>
-        <div id="gt-list" style="font-size:11.5px;line-height:1.9;max-height:280px;overflow:auto;">
+        <div id="gt-list" style="font-size:11px;line-height:1.9;max-height:280px;overflow:auto;">
           <span class="empty">点击「加载任务」查看进度。任务完成由官方按真实使用行为判定（对话/装技能/链微信等），Hub 只能展示进度并领取已完成任务的奖励。</span>
         </div>
       </div>
     </div>
 
-    <div class="section-title">高级工具 · 自动化 🧰</div>
+    <div class="section-title">高级工具 · 自动化 <svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="12" height="7" rx="1.5"/><path d="M6 6V4h4v2M2 9h12"/></svg></div>
     <div class="grid" id="tools-grid">
       <div class="panel">
         <h2>通知 Webhook <span class="tag">Bark / 企业微信</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">类型</span><span class="v">
             <select id="wh-kind" style="background:var(--bg-2);border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:3px 6px;">
               <option value="bark">Bark（iOS 推送）</option>
               <option value="wecom">企业微信群机器人</option>
             </select></span></div>
-          <div class="item"><span class="k">地址</span><span class="v"><input id="wh-url" placeholder="https://api.day.app/xxxx 或 企微 webhook" style="width:100%;background:var(--bg-2);border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:4px 6px;font-size:11.5px;"></span></div>
+          <div class="item"><span class="k">地址</span><span class="v"><input id="wh-url" placeholder="https://api.day.app/xxxx 或 企微 webhook" style="width:100%;background:var(--bg-2);border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:4px 6px;font-size:11px;"></span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px;">
           <button class="mini" onclick="saveWebhook()">保存</button>
           <button class="mini" onclick="testWebhook()">发送测试</button>
-          <span class="empty" id="wh-state" style="font-size:10.5px;"></span>
+          <span class="empty" id="wh-state" style="font-size:11px;"></span>
         </div>
       </div>
       <div class="panel">
         <h2>自动续期守护 <span class="tag">RT 会轮换，默认关闭</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">状态</span><span class="v" id="ar-state">已关闭</span></div>
           <div class="item"><span class="k">阈值</span><span class="v">剩余 &lt; 7 天的账号自动续期（跳过当前登录态）</span></div>
         </div>
@@ -949,53 +953,53 @@
       </div>
       <div class="panel">
         <h2>会话复制 <span class="tag">源账号不受影响</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">从</span><span class="v"><select id="cp-from" style="background:var(--bg-2);border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:3px 6px;max-width:200px;"></select></span></div>
           <div class="item"><span class="k">到</span><span class="v"><select id="cp-to" style="background:var(--bg-2);border:1px solid var(--line);border-radius:6px;color:var(--fg);padding:3px 6px;max-width:200px;"></select></span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px;">
           <button class="mini" onclick="doCopySessions()">复制会话</button>
-          <span class="empty" id="cp-state" style="font-size:10.5px;"></span>
+          <span class="empty" id="cp-state" style="font-size:11px;"></span>
         </div>
       </div>
       <div class="panel">
         <h2>备份维护 <span class="tag">v0.7.7 瘦身</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">策略</span><span class="v">每账号保留最近 5 份；备份库裁掉 automation_runs（占 db 93%，可再生）</span></div>
           <div class="item"><span class="k">现状</span><span class="v" id="bk-size">—</span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px;">
           <button class="mini" onclick="slimBackups()">立即瘦身</button>
-          <span class="empty" style="font-size:10.5px;">删除超过 5 份的历史备份 + 裁剪 db 日志表</span>
+          <span class="empty" style="font-size:11px;">删除超过 5 份的历史备份 + 裁剪 db 日志表</span>
         </div>
       </div>
       <div class="panel">
         <h2>切换语义 <span class="tag">会话跟随默认开启</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">会话跟随（默认开）</span><span class="v">切换时把源账号会话【搬移】给目标账号——切回原账号看不到这些会话；官方升级 schema 时有连锁风险（issue #6 类）</span></div>
           <div class="item"><span class="k">切到国际版时</span><span class="v">自动改为【复制】——目标是国际版账号时，给目标插一份新 id 副本，<b>源账号一行未动，切回国内照常可见</b>（国内/国际是两套互不通用的网关，搬移风险太大）</span></div>
           <div class="item"><span class="k">关闭后</span><span class="v">只换登录态——各账号会话留在原 uid 名下（官方客户端原生语义，切回去还能看到）</span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center;">
           <button class="mini" id="ms-btn" onclick="toggleMigrateSessions()">读取中…</button>
-          <span class="empty" style="font-size:10.5px;">旧版升级用户如依赖原行为，请在此显式开启</span>
+          <span class="empty" style="font-size:11px;">旧版升级用户如依赖原行为，请在此显式开启</span>
         </div>
       </div>
       <div class="panel">
         <h2>分组空间修复 <span class="tag">issue #6 · 官方 5.11.2</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">症状</span><span class="v">切账号后「选择分组」下拉变空、同名分组重复</span></div>
           <div class="item"><span class="k">原因</span><span class="v">官方只归并 sessions.user_id，spaces 不跟随</span></div>
           <div class="item"><span class="k">修复</span><span class="v">对齐归属 · 合并同名 · 补 primary_folder_path</span></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:8px;align-items:center;">
           <button class="mini" onclick="repairSpaces()">立即修复</button>
-          <span class="empty" id="sp-state" style="font-size:10.5px;">切换账号时会自动修复</span>
+          <span class="empty" id="sp-state" style="font-size:11px;">切换账号时会自动修复</span>
         </div>
       </div>
       <div class="panel">
         <h2>OpenAI 兼容网关 <span class="tag">仅 127.0.0.1</span></h2>
-        <div class="kv" style="font-size:11.5px;line-height:1.7;">
+        <div class="kv" style="font-size:11px;line-height:1.7;">
           <div class="item"><span class="k">状态</span><span class="v" id="gw-state">未启动</span></div>
           <div class="item"><span class="k">Base URL</span><span class="v" id="gw-url">—</span></div>
           <div class="item"><span class="k">账号选择</span><span class="v">请求头 <code>X-WB-Account</code>（账号键或 uid 前缀），缺省用当前登录态</span></div>
@@ -1039,7 +1043,7 @@
         <button class="mini secondary" onclick="uhExportCsv()">导出 CSV</button>
       </div>
       <div id="uh-totals" style="margin-bottom:10px;color:var(--muted);font-size:12px;">—</div>
-      <div style="overflow:auto;max-height:360px;border:1px solid var(--line);border-radius:11px;">
+      <div style="overflow:auto;max-height:360px;border:1px solid var(--line);border-radius:10px;">
         <table id="uh-table" style="width:100%;border-collapse:collapse;font-size:12px;">
           <thead>
             <tr style="position:sticky;top:0;">
@@ -1065,7 +1069,7 @@
   <div class="modal" id="confirm-modal">
     <div class="modal-box" style="width:460px;max-width:92vw;">
       <div class="modal-head"><span id="confirm-title">请确认</span><button onclick="confirmDismiss(false)">×</button></div>
-      <div id="confirm-body" style="padding:14px 16px;font-size:12.5px;line-height:1.75;white-space:pre-line;color:var(--fg);"></div>
+      <div id="confirm-body" style="padding:14px 16px;font-size:12px;line-height:1.75;white-space:pre-line;color:var(--fg);"></div>
       <div style="display:flex;gap:8px;justify-content:flex-end;padding:0 16px 16px;">
         <button class="secondary" onclick="confirmDismiss(false)">取消</button>
         <button id="confirm-ok" onclick="confirmDismiss(true)">确定</button>
@@ -1076,7 +1080,7 @@
   <!-- 设置弹窗（v0.6.13）：WorkBuddy.exe 路径 -->
   <div class="modal" id="settings-modal">
     <div class="modal-box" style="width:560px;max-width:92vw;">
-      <div class="modal-head"><span>⚙ 设置 — WorkBuddy 客户端路径</span><button onclick="closeSettings()">×</button></div>
+      <div class="modal-head"><span><svg class="ico" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M12.4 3.6L11 5M5 11l-1.4 1.4"/></svg> 设置 — WorkBuddy 客户端路径</span><button onclick="closeSettings()">×</button></div>
       <div class="modal-body" style="padding:15px 17px;display:flex;flex-direction:column;gap:12px;">
         <div>
           <label style="font-size:11px;color:var(--muted);">自动检测结果（当前生效）</label>
@@ -1086,7 +1090,7 @@
           <label style="font-size:11px;color:var(--muted);">手动指定路径（自动检测失败时的兜底，留空恢复自动）</label>
           <div style="display:flex;gap:8px;margin-top:4px;">
             <input id="set-manual" type="text" placeholder="例如 D:\Soft\WorkBuddy\WorkBuddy.exe"
-                   style="flex:1;font-size:12px;padding:7px 9px;background:var(--bg2,#131722);border:1px solid var(--line);border-radius:8px;color:var(--fg);" />
+                   style="flex:1;font-size:12px;padding:7px 9px;background:var(--bg2,#131722);border:1px solid var(--line);border-radius:6px;color:var(--fg);" />
             <button class="secondary" onclick="browseExe()">浏览…</button>
           </div>
           <div class="modal-err" id="set-err" style="display:none;"></div>
