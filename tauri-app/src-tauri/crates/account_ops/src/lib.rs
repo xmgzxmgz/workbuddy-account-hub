@@ -2765,7 +2765,7 @@ pub fn renew_current_auth_file() -> Value {
         .unwrap_or(0);
     let expired = doc.get("auth").and_then(|a| a.get("accessToken"))
         .and_then(|t| t.as_str())
-        .and_then(|t| wb_api::jwt_payload(t))
+        .and_then(wb_api::jwt_payload)
         .and_then(|pl| pl.get("exp").and_then(|x| x.as_u64()))
         .map(|exp| exp.saturating_mul(1000) <= now_ms)
         .unwrap_or(false);
@@ -2875,6 +2875,11 @@ fn merge_local_storage_entries(src_ls: &Path, uid: &str) {
 const WB_EXE: &str = "/Applications/WorkBuddy.app/Contents/MacOS/Electron";
 
 /// Linux：flatpak 应用 ID 与原生安装主程序（官方 deb 实锤 .desktop Exec=/opt/WorkBuddy/workbuddy）
+///
+/// ⚠️ WB_LINUX_FLATPAK_ID 必须带 cfg：它只被 `#[cfg(target_os = "linux")]` 的函数使用，
+/// 在 macOS/Windows 上编译时若不加守卫会触发 dead_code 警告。
+/// WB_LINUX_EXE 不能加 cfg——有非 Linux 守卫的调用点（配置探测）会引用它。
+#[cfg(target_os = "linux")]
 const WB_LINUX_FLATPAK_ID: &str = "com.tencent.WorkBuddy";
 const WB_LINUX_EXE: &str = "/opt/WorkBuddy/workbuddy";
 

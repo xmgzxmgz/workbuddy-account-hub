@@ -476,7 +476,8 @@ fn detect_running_exe() -> Option<std::path::PathBuf> {
         } else if cfg!(target_os = "linux") {
             // Linux 官方 deb 主进程名 workbuddy（Exec=/opt/WorkBuddy/workbuddy）
             let Ok(out) = std::process::Command::new("pgrep").args(["-x", "workbuddy"]).output() else { return None; };
-            let Some(pid) = String::from_utf8_lossy(&out.stdout).lines().next().map(|x| x.trim().to_string()) else { return None; };
+            // `?` 在闭包返回 Option 时等价于「None 则提前 return None」，比 let-else 更紧凑
+            let pid = String::from_utf8_lossy(&out.stdout).lines().next().map(|x| x.trim().to_string())?;
             if pid.is_empty() { return None; }
             let out2 = std::process::Command::new("ps").args(["-p", &pid, "-o", "command="]).output().ok()?;
             let s = String::from_utf8_lossy(&out2.stdout).trim().to_string();
