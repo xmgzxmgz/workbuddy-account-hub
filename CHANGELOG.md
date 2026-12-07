@@ -12,6 +12,39 @@
 
 ---
 
+## v0.7.16（2026-12-07）— 🐧 正式支持 Linux（社区 PR #9）
+
+**此前中枢只能跑 macOS/Windows**：Linux 版 WorkBuddy 客户端的登录态根本识别不到，
+额度查询、签到、切换账号全部失效。这个版本补齐了这块。
+
+来源：[@magisk317](https://github.com/magisk317) 的 PR #9（+389/-15，7 文件）。
+
+### 用户能感知到的
+- Linux 下能识别登录态（**flatpak** 与官方 deb/rpm 原生安装两种形态都支持）
+- 额度查询、签到、切换账号、备份等全部功能可用
+- token 过期后自动续期，不再莫名「获取账号信息失败」
+- 每个 Release 附带 Linux 包（deb + AppImage）
+
+### 技术要点
+| 项 | 做法 |
+|---|---|
+| 登录态路径 | flatpak `~/.var/app/com.tencent.WorkBuddy/...` 与原生 `~/.local/share/CodeBuddyExtension/...`（作者逆向 app.asar 确认官方 productCredentials 路径） |
+| TLS 后端 | Linux 用 `rustls-tls-native-roots`（纯 rustls + 系统证书库），去掉 reqwest 拖进的 openssl-sys 系统依赖；**macOS/Windows 保持 native-tls 不变** |
+| 进程管理 | flatpak 用 `flatpak ps/kill/run`，原生用 pkill；均精确匹配避免误杀 Hub 自身 |
+| 单实例锁 | 按 XDG 惯例落 `~/.local/share`，不照搬 macOS 的 Library 布局 |
+| 自动续期 | 支持 sealed auth files |
+
+### 合并后本仓库的清理
+- `WB_LINUX_FLATPAK_ID` 补 `#[cfg(target_os="linux")]`（否则 macOS/Windows 编译报 dead_code；
+  `WB_LINUX_EXE` 不能加，有非守卫调用点）
+- wb_api 的 `let-else` 改 `?`；account_ops redundant closure 清掉
+
+验证：`cargo test --workspace` 22 套件全过、`cargo clippy --workspace` 0 warning。
+
+- bump 0.7.15 → 0.7.16
+
+---
+
 ## v0.7.15（2026-12-02）— 🌏 切到国际版改为「复制」会话，切回国内照常可见
 
 **问题**：原来的会话跟随是【搬移】（`UPDATE sessions SET user_id=目标 WHERE user_id=源`）。
