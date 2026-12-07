@@ -194,6 +194,32 @@
       border:1px solid var(--line-strong);box-shadow:none;
     }
     button.secondary:hover{background:rgba(139,124,255,.14);border-color:rgba(139,124,255,.45);}
+    /* HIG Buttons 原文：「a button needs a hit region of at least 44x44 pt」
+       视觉高度保持 28px，用伪元素四边各外扩 8px（28+16=44）扩大可点范围。
+       不用 max(100%,44px) 是因为宽按钮会向外溢出过多、与相邻元素抢点击。 */
+    button{position:relative;}
+    button::after{
+      content:"";position:absolute;inset:-8px;
+    }
+    /* HIG Color 原文：自定义颜色必须为 increased contrast 提供变体 */
+    @media (prefers-contrast: more){
+      :root{
+        --line:rgba(148,163,204,.42);
+        --line-strong:rgba(148,163,204,.68);
+        --muted:#a9b2c7;
+        --fg:#f4f7ff;
+      }
+      button.secondary{border-width:2px;}
+      .acc.active{border-width:2px;}
+    }
+    /* HIG Accessibility：Reduce Transparency 开启时材质应退化为实色，
+       否则半透明层叠会让低视力用户读不清 */
+    @media (prefers-reduced-transparency: reduce){
+      body{background:var(--bg);}
+      .sidebar{background:var(--panel-solid);}
+      .main{background:var(--bg);}
+      body::before{display:none;}
+    }
     .links a{color:var(--accent-2);text-decoration:none;font-size:12px;}
     .links a:hover{text-decoration:underline;}
 
