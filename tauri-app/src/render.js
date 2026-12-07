@@ -564,10 +564,16 @@ async function switchTo(uid) {
     try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e) {}
     toast('正在切换 ' + shortUid(uid) + '…');
     let r;
+    // v0.7.17 修：`migrate` 必须声明在 try **外面**。
+    // v0.7.5 把它写成 try 块内的 `const`，而下面 `UNVERIFIED_WRITE` 的重试在 `catch`
+    // 里引用它 —— 块级作用域不可跨块，于是 catch 一进来就抛
+    // `ReferenceError: migrate is not defined`，重试的那次 invoke 根本没发出。
+    // 触发条件恰好是「5.12+ 双层架构（必走 UNVERIFIED_WRITE 确认）」，
+    // 所以旧客户端测不出来、5.12+ 上切换 100% 失败。
+    const migrate = !!toolsCfg().migrateSessions;
     try {
       // v0.7.5 修：此前漏传 migrateSessions → 后端 unwrap_or(false) 恒为 false，
       // v0.7.1 的"会话跟随默认开启"实际从未生效（用户报"会话不跟着走"）。
-      const migrate = !!toolsCfg().migrateSessions;
       r = await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: migrate });
     } catch (e) {
       const msg = String(e);

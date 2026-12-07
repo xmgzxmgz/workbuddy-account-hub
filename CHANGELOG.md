@@ -12,6 +12,34 @@
 
 ---
 
+## 未发布 — 🐞 修 5.12+ 客户端切换账号必抛 `ReferenceError: migrate is not defined`
+
+**Windows/macOS 上的 WorkBuddy 5.12+（双层架构）切换账号 100% 失败**，toast 恒为
+`切换失败: ReferenceError: migrate is not defined`，后端 `switch_account` 从未被调用
+（客户端不重启、`auth.info` 不变、会话与分组都不跟着走）。
+
+### 根因
+`render.js` 的 `switchTo()` 里，`const migrate` 声明在 `try` **块内**，而
+`UNVERIFIED_WRITE`（5.12+ 必走）的重试 invoke 在 `catch` **块内**引用它。
+块级作用域不能跨块 → 用户一点「仍要切换」就抛 `ReferenceError`，第二次 invoke
+在求值入参时就炸了。
+
+v0.7.5 的 CI 用例 mock 永远返回成功，从来没进过 catch 分支，所以这个错误
+一路漏到发版；5.9.x 等旧客户端不走该分支，维护者本地也复现不出来。
+
+### 改动
+| 文件 | 改动 |
+|---|---|
+| `tauri-app/src/render.js` | `const migrate` 提升到 `try` 外（catch 分支可见），并补注释说明作用域约束 |
+| `tauri-app/tests/smoke.mjs` | 新增场景：mock 首次抛 `UNVERIFIED_WRITE:5.12.3\|…` → 断言确认后**确实发出**第二次 invoke，且 `allowUnverifiedWrite:true` / `migrateSessions:true` |
+
+### 已验证
+- 用桩跑 `switchTo('BBB')`：修复前 `switch_account` 只被调用 1 次 + toast 报
+  `ReferenceError`；修复后 2 次，第二次 `{allowUnverifiedWrite:true, migrateSessions:true}`
+- 无头 Chromium 跑 `tests/smoke.mjs`：`SWITCH=ok` 且 `SWITCH_RETRY=ok`
+
+---
+
 ## v0.7.16（2026-12-07）— 🐧 正式支持 Linux（社区 PR #9）
 
 **此前中枢只能跑 macOS/Windows**：Linux 版 WorkBuddy 客户端的登录态根本识别不到，
