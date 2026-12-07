@@ -2879,6 +2879,120 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     }
 }
 
+/// Linux 登录态自动续期（Linux 适配）。
+///
+/// 背景：Linux 版 WorkBuddy 客户端**不回写登录态文件**——主认证走 session cookies，
+/// `workbuddy-desktop.info` 是首次登录的一次性产物。mac/win 上「客户端续签即重写文件」
+/// 的假设在这里不成立：文件里的 accessToken 会随时间过期，而官方接口一律 401
+/// （实测：文件 mtime 停在首次登录日，JWT 已过期数十天，客户端却正常运行）。
+///
+/// 策略：检测到 AT 过期且文件带 refreshToken 时，调官方刷新端点换新 token 并**原子写回**；
+/// 写回前先把旧文件备份进 vault history（复用既有布局与 MAX_BACKUPS 清理）。
+/// RT 轮换语义见 wb_api::refresh_tokens：成功即旧 RT 作废、新 RT 只在响应里 —— 必须立即落盘。
+///
+/// 仅限明文落盘形态（Linux 实测均为明文）；$wbEncrypted 信封形态不处理，交回客户端体系。
+/// 仅 Linux 调用：mac/win 客户端自己维护该文件，Hub 抢写会跟客户端打架。
+pub fn renew_current_auth_file() -> Value {
+    let Some(af) = wb_api::active_auth_file() else {
+        return json!({ "ok": false, "state": "no-auth-file", "message": "未找到登录态文件" });
+    };
+    let Ok(s) = std::fs::read_to_string(&af) else {
+        return json!({ "ok": false, "state": "read-failed", "message": "登录态文件不可读" });
+    };
+    let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&s) else {
+        return json!({ "ok": false, "state": "parse-failed", "message": "登录态文件不是合法 JSON" });
+    };
+
+    // 密封形态（5.11+ Linux 客户端实测为 $wbEncrypted v1 信封）：走 mac 同款 at-rest 机器
+    // 解密 → 明文续期 → 重新密封写回。密钥来源见 tests/../extract 说明：
+    // ELECTRON_RUN_AS_NODE 跑官方客户端二进制，loggerGet() 取 atRestSecretKey 落
+    // ~/.workbuddy-account-hub/at-rest-key（非 Windows 分支的 key 文件约定）。
+    let sealed = doc.get("auth").and_then(|a| a.get("accessToken"))
+        .map(|t| t.is_object() && t.get("$wbEncrypted").is_some())
+        .unwrap_or(false);
+    if sealed {
+        if !wb_api::at_rest_seal_ready() {
+            return json!({ "ok": false, "state": "key-missing",
+                "message": "登录态是 $wbEncrypted 信封格式但缺少 at-rest 密钥：用 ELECTRON_RUN_AS_NODE=1 跑官方客户端二进制，从 loggerGet() 取 atRestSecretKey 写入 ~/.workbuddy-account-hub/at-rest-key（chmod 600）后重试" });
+        }
+        if !wb_api::decrypt_envelope_fields(&mut doc) {
+            return json!({ "ok": false, "state": "decrypt-failed",
+                "message": "信封解密失败（密钥与文件 keyId 不匹配或 AAD 校验失败）：确认密钥来自当前客户端 loggerGet()" });
+        }
+        // 解密成功 → 继续走明文路径；写回前重新 seal
+    }
+
+    // AT 还有效 → 直通返回（本函数在每次拉数据前都会被调，必须零网络开销）
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let expired = doc.get("auth").and_then(|a| a.get("accessToken"))
+        .and_then(|t| t.as_str())
+        .and_then(wb_api::jwt_payload)
+        .and_then(|pl| pl.get("exp").and_then(|x| x.as_u64()))
+        .map(|exp| exp.saturating_mul(1000) <= now_ms)
+        .unwrap_or(false);
+    if !expired {
+        return json!({ "ok": true, "state": "valid", "sealed": sealed });
+    }
+
+    let Some(rt) = doc.get("auth").and_then(|a| a.get("refreshToken"))
+        .and_then(|t| t.as_str()).map(|x| x.to_string())
+        .filter(|x| !x.trim().is_empty())
+    else {
+        return json!({ "ok": false, "state": "relogin-required",
+            "message": "accessToken 已过期且登录态文件里没有 refreshToken：请在 WorkBuddy 客户端退出账号后重新登录，再回到中枢点「刷新全部」" });
+    };
+    let domain = doc.get("auth").and_then(|a| a.get("domain"))
+        .and_then(|x| x.as_str()).unwrap_or("www.workbuddy.cn").to_string();
+
+    let backup_ts = chrono_now();
+    match wb_api::refresh_tokens(&rt, &domain) {
+        Ok(data) => {
+            let new_at = data.get("accessToken").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if new_at.is_empty() {
+                return json!({ "ok": false, "state": "relogin-required",
+                    "message": "刷新响应缺少 accessToken：请在 WorkBuddy 客户端重新登录" });
+            }
+            // 备份旧文件（复用 vault history 布局 + MAX_BACKUPS 清理）
+            let key = current_account_key().unwrap_or_else(|| "unknown".into());
+            let hist = vault_dir().join(&key).join("history").join(&backup_ts);
+            if std::fs::create_dir_all(&hist).is_ok() {
+                let _ = std::fs::write(hist.join("auth.info"), &s);
+                cleanup_history(&vault_dir(), &key);
+            }
+            // 换入新 token。RT 轮换语义：成功即旧 RT 作废；若响应未带新 RT，保留旧值并如实标注
+            doc["auth"]["accessToken"] = json!(new_at);
+            let rt_renewed = data.get("refreshToken")
+                .and_then(|t| t.as_str()).map(|t| !t.is_empty()).unwrap_or(false);
+            if rt_renewed {
+                doc["auth"]["refreshToken"] = data.get("refreshToken").cloned().unwrap_or(Value::Null);
+            }
+            // 密封来源：写回前按 mac 同款流程重新封装敏感字段（明文来源保持明文）
+            if sealed {
+                let (n, fields) = wb_api::seal_sensitive_fields(&mut doc);
+                if n == 0 {
+                    return json!({ "ok": false, "state": "seal-failed",
+                        "message": format!("重新封装失败（字段: {:?}）——未写回，登录态保持原状", fields) });
+                }
+            }
+            if let Err(e) = write_atomic(&af, &doc.to_string()) {
+                return json!({ "ok": false, "state": "write-failed",
+                    "message": format!("新 token 落盘失败: {e} —— 请在 WorkBuddy 客户端重新登录") });
+            }
+            let days = wb_api::jwt_payload(&new_at)
+                .and_then(|pl| pl.get("exp").and_then(|x| x.as_u64()))
+                .map(|exp| (exp.saturating_mul(1000).saturating_sub(now_ms)) / 86_400_000);
+            json!({ "ok": true, "state": "renewed", "at_days_left": days,
+                "rt_renewed": rt_renewed,
+                "backup": hist.join("auth.info").to_string_lossy() })
+        }
+        Err(e) => json!({ "ok": false, "state": "relogin-required",
+            "message": format!("{e} —— Linux 客户端不回写登录态文件，请在 WorkBuddy 客户端退出账号后重新登录，再回到中枢点「刷新全部」") }),
+    }
+}
+
 /// 合并目标账号的登记表(entry_*.info)进当前 local_storage。
 ///
 /// 行为（保守合并，绝不破坏其他账号）：
@@ -2924,6 +3038,44 @@ fn merge_local_storage_entries(src_ls: &Path, uid: &str) {
 /// 自己（Hub）也当成 WorkBuddy 杀掉，导致切换写入登录态/重启流程中断（切换不过去的根因）。
 const WB_EXE: &str = "/Applications/WorkBuddy.app/Contents/MacOS/Electron";
 
+/// Linux：flatpak 应用 ID 与原生安装主程序（官方 deb 实锤 .desktop Exec=/opt/WorkBuddy/workbuddy）
+///
+/// ⚠️ WB_LINUX_FLATPAK_ID 必须带 cfg：它只被 `#[cfg(target_os = "linux")]` 的函数使用，
+/// 在 macOS/Windows 上编译时若不加守卫会触发 dead_code 警告。
+/// WB_LINUX_EXE 不能加 cfg——有非 Linux 守卫的调用点（配置探测）会引用它。
+#[cfg(target_os = "linux")]
+const WB_LINUX_FLATPAK_ID: &str = "com.tencent.WorkBuddy";
+const WB_LINUX_EXE: &str = "/opt/WorkBuddy/workbuddy";
+
+/// Linux 是否以 flatpak 形态安装（`flatpak info <id>` 成功即视为已安装）
+#[cfg(target_os = "linux")]
+fn is_flatpak_install() -> bool {
+    Command::new("flatpak")
+        .args(["info", WB_LINUX_FLATPAK_ID])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn is_workbuddy_running_linux() -> bool {
+    // ① flatpak：`flatpak ps` 精确匹配应用 ID（不会误伤 Hub 自身）
+    if let Ok(o) = Command::new("flatpak").args(["ps", "--columns=application"]).output() {
+        if String::from_utf8_lossy(&o.stdout)
+            .split_whitespace()
+            .any(|s| s == WB_LINUX_FLATPAK_ID)
+        {
+            return true;
+        }
+    }
+    // ② 原生：精确匹配进程名 workbuddy（pgrep -x 不会命中 Hub 的 workbuddy-account-hub）
+    Command::new("pgrep")
+        .args(["-x", "workbuddy"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 #[cfg(windows)]
 fn is_workbuddy_running_windows() -> bool {
     // 使用 Windows 原生 ToolHelp32 API 枚举进程，精确匹配 WorkBuddy.exe。
@@ -2961,6 +3113,12 @@ fn is_workbuddy_running_windows() -> bool {
 pub fn is_workbuddy_running() -> bool {
     if cfg!(target_os = "macos") {
         Command::new("pgrep").args(["-f", WB_EXE]).output().map(|o| o.status.success()).unwrap_or(false)
+    } else if cfg!(target_os = "linux") {
+        // Linux 专用检测函数被 #[cfg] 门控，逻辑同 Windows 分支的编译期包裹写法
+        #[cfg(target_os = "linux")]
+        { is_workbuddy_running_linux() }
+        #[cfg(not(target_os = "linux"))]
+        { false }
     } else {
         // Windows 专用检测函数被 #[cfg(windows)] 门控，macOS/Linux 编译时不在此作用域，
         // 因此必须用编译期 #[cfg] 包裹调用，不能用运行时 cfg!() 直接引用。
@@ -2973,6 +3131,7 @@ pub fn is_workbuddy_running() -> bool {
 
 /// 优雅退出 WorkBuddy 并等待其完全退出（防止退出时回写覆盖登录态）。
 /// macOS: 先 osascript 优雅退出，轮询等待退出；超时再按精确路径 pkill 兜底。
+/// Linux: 先 flatpak kill（SIGTERM）/ 原生 pkill -TERM，轮询等待；超时 pkill -KILL 兜底。
 pub fn quit_workbuddy() -> Result<(), String> {
     if cfg!(target_os = "macos") {
         let _ = Command::new("osascript")
@@ -2985,6 +3144,29 @@ pub fn quit_workbuddy() -> Result<(), String> {
         }
         // 兜底：只按精确路径杀 WorkBuddy 主进程，绝不模糊匹配 Hub
         let _ = Command::new("pkill").args(["-f", WB_EXE]).output();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        if !is_workbuddy_running() {
+            Ok(())
+        } else {
+            Err("WorkBuddy 未能完全退出，已中止切换（请手动关闭后重试）".into())
+        }
+    } else if cfg!(target_os = "linux") {
+        // ① 优雅退出：flatpak kill 发 SIGTERM 给整个应用；原生安装 pkill -TERM 精确进程名。
+        //    Electron 对 SIGTERM 会正常走退出流程、释放 workbuddy.db 与 leveldb 锁。
+        #[cfg(target_os = "linux")]
+        if is_flatpak_install() {
+            let _ = Command::new("flatpak").args(["kill", WB_LINUX_FLATPAK_ID]).output();
+        } else {
+            let _ = Command::new("pkill").args(["-TERM", "-x", "workbuddy"]).output();
+        }
+        // 轮询等待完全退出（最多 ~10s）
+        for _ in 0..34 {
+            if !is_workbuddy_running() { return Ok(()); }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        // ② 兜底：SIGKILL（flatpak 内主进程名同为 workbuddy，宿主对同用户进程可发信号）
+        #[cfg(target_os = "linux")]
+        let _ = Command::new("pkill").args(["-KILL", "-x", "workbuddy"]).output();
         std::thread::sleep(std::time::Duration::from_millis(800));
         if !is_workbuddy_running() {
             Ok(())
@@ -3032,6 +3214,19 @@ pub fn workbuddy_exe() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let p = PathBuf::from(WB_EXE);
         if p.exists() { Some(p) } else { None }
+    } else if cfg!(target_os = "linux") {
+        // flatpak 安装没有宿主可直接执行的文件 → None（launch_workbuddy 走 `flatpak run`）
+        #[cfg(target_os = "linux")]
+        if is_flatpak_install() { return None; }
+        // 环境变量覆盖（AppImage / 自定义解压路径场景，约定同 Windows）
+        if let Ok(p) = std::env::var("WORKBUDDY_EXE") {
+            let p = PathBuf::from(p.trim());
+            if !p.as_os_str().is_empty() && p.exists() {
+                return Some(p);
+            }
+        }
+        let p = PathBuf::from(WB_LINUX_EXE);
+        if p.exists() { Some(p) } else { None }
     } else if cfg!(target_os = "windows") {
         // 自定义安装路径支持：WORKBUDDY_EXE 环境变量优先（如 D 盘安装 / junction 映射）
         if let Ok(p) = std::env::var("WORKBUDDY_EXE") {
@@ -3065,6 +3260,30 @@ pub fn launch_workbuddy() -> Result<(), String> {
     if cfg!(target_os = "macos") {
         // `open -a` 异步启动，不阻塞
         Command::new("open").args(["-a", "WorkBuddy"]).spawn().map(|_| ()).map_err(|e| e.to_string())
+    } else if cfg!(target_os = "linux") {
+        // ⚠️ 同 Windows 的关键教训：必须 spawn() 异步启动，绝不能 .output()/.status()
+        // 同步等待 —— WorkBuddy 是常驻 GUI，同步等待会卡死整个 IPC。
+        #[cfg(target_os = "linux")]
+        let mut c = if is_flatpak_install() {
+            let mut c = Command::new("flatpak");
+            c.args(["run", WB_LINUX_FLATPAK_ID]);
+            c
+        } else if let Some(exe) = workbuddy_exe() {
+            Command::new(exe)
+        } else {
+            return Err("未找到 WorkBuddy：支持 flatpak（com.tencent.WorkBuddy）或 deb/rpm 安装（/opt/WorkBuddy/workbuddy）；也可设 WORKBUDDY_EXE 环境变量指定主程序路径".into());
+        };
+        // 与父进程解绑 stdio：Hub 是 GUI 进程，客户端输出不应挂在本进程管道上
+        #[cfg(target_os = "linux")]
+        {
+            use std::process::Stdio;
+            c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.spawn()
+                .map(|_| ())
+                .map_err(|e| format!("启动 WorkBuddy 失败: {}", e))
+        }
+        #[cfg(not(target_os = "linux"))]
+        Err("当前平台不支持启动 WorkBuddy".into())
     } else if cfg!(target_os = "windows") {
         // ⚠️ 关键修复：必须用 spawn() 异步启动，绝不能 .output()/.status() —— 后者会
         // 同步等待 WorkBuddy 子进程退出，而 WorkBuddy 是常驻 GUI 不会退出，导致后端

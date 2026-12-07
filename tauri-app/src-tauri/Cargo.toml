@@ -17,7 +17,12 @@ wb_api = { path = "crates/wb_api" }
 rfd = "0.15"
 axum = { version = "0.8.9", features = ["json"] }
 tokio = { version = "1.54.1", features = ["net", "rt", "sync"] }
+# TLS 后端按平台拆分（理由同 wb_api/Cargo.toml）：Linux 纯 rustls 避开 openssl-sys 系统依赖
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
 
 [profile.release]
 panic = "abort"
