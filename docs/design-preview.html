@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>WorkBuddy 账户中枢 · HIG 设计规范与优化对照</title>
+<style>
+  :root{
+    --bg:#070a12; --bg-soft:#0b0f1a; --panel:#121828; --card:#141b2c;
+    --line:rgba(148,163,204,.13); --line-strong:rgba(148,163,204,.24);
+    --fg:#e9edf8; --muted:#8a92ab;
+    --accent:#8b7cff; --accent-2:#4d9dff;
+    --green:#32d74b; --red:#ff453a; --amber:#ffd60a; --blue:#0a84ff;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0;padding:40px 32px 64px;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif;
+    background:var(--bg);color:var(--fg);font-size:13px;line-height:1.6;
+    font-variant-numeric:tabular-nums;
+    -webkit-font-smoothing:antialiased;
+  }
+  body::before{
+    content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:
+      radial-gradient(900px 520px at -8% -12%, rgba(124,102,255,.10), transparent 60%),
+      radial-gradient(760px 480px at 108% 8%, rgba(64,140,255,.08), transparent 62%);
+  }
+  body>*{position:relative;z-index:1;}
+  .wrap{max-width:1000px;margin:0 auto;}
+  h1{font-size:22px;font-weight:600;letter-spacing:-.01em;margin:0 0 6px;}
+  .sub{color:var(--muted);font-size:12px;margin-bottom:32px;}
+  h2{font-size:17px;font-weight:600;margin:40px 0 14px;padding-bottom:8px;border-bottom:1px solid var(--line);}
+  h3{font-size:13px;font-weight:600;color:var(--muted);margin:0 0 10px;letter-spacing:.04em;}
+  section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px;}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+  @media(max-width:720px){.row{grid-template-columns:1fr;}}
+  .cell{background:rgba(255,255,255,.028);border:1px solid var(--line);border-radius:10px;padding:14px;}
+  .tag{display:inline-block;font-size:10px;font-weight:600;letter-spacing:.06em;
+       padding:2px 7px;border-radius:4px;margin-bottom:8px;text-transform:uppercase;}
+  .tag.old{background:rgba(255,69,58,.14);color:#ff9a91;}
+  .tag.new{background:rgba(50,215,75,.14);color:#7ee89a;}
+  .tag.ok{background:rgba(10,132,255,.14);color:#6fb8ff;}
+
+  /* 字号层级演示 */
+  .scale div{display:flex;align-items:baseline;gap:12px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.04);}
+  .scale div:last-child{border:0;}
+  .scale .spec{font-size:10px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;min-width:118px;}
+  .scale .demo{flex:1;}
+  .t17{font-size:17px;font-weight:600;}
+  .t15{font-size:15px;font-weight:600;}
+  .t13{font-size:13px;}
+  .t12{font-size:12px;color:var(--muted);}
+  .t11{font-size:11px;color:var(--muted);}
+  .t10{font-size:10px;font-weight:500;color:var(--muted);letter-spacing:.1em;text-transform:uppercase;}
+
+  /* 颜色 */
+  .swatches{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;}
+  .sw{border-radius:8px;padding:10px 12px;border:1px solid var(--line);}
+  .sw .dot{width:100%;height:26px;border-radius:6px;margin-bottom:8px;}
+  .sw .nm{font-size:11px;font-weight:500;}
+  .sw .vl{font-size:10px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;}
+
+  /* 圆角对比 */
+  .radius-demo{display:flex;gap:14px;align-items:center;flex-wrap:wrap;}
+  .rbox{width:78px;height:56px;background:rgba(139,124,255,.16);border:1px solid rgba(139,124,255,.4);
+        display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--muted);}
+
+  /* 按钮 */
+  .btns{display:flex;gap:10px;flex-wrap:wrap;align-items:center;}
+  .btn{min-height:28px;padding:6px 14px;border:0;border-radius:6px;cursor:pointer;
+       font-size:12px;font-weight:600;font-family:inherit;
+       background:linear-gradient(135deg,#8b7cff,#4d9dff);color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.22);}
+  .btn.sec{background:rgba(255,255,255,.05);color:var(--fg);font-weight:500;
+           border:1px solid var(--line-strong);box-shadow:none;}
+  .btn:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(139,124,255,.45);}
+
+  /* 对比表 */
+  table{width:100%;border-collapse:collapse;font-size:12px;}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;}
+  th{font-size:10px;font-weight:600;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;}
+  td.mono{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--muted);}
+  .ok-mark{color:var(--green);font-weight:600;}
+  .no-mark{color:var(--red);font-weight:600;}
+
+  .note{font-size:11px;color:var(--muted);margin-top:10px;padding-left:10px;border-left:2px solid var(--line-strong);}
+  code{font-family:ui-monospace,Menlo,monospace;font-size:11px;
+       background:rgba(255,255,255,.06);padding:1px 5px;border-radius:3px;color:#b9c4e0;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>WorkBuddy 账户中枢 · HIG 设计规范</h1>
+  <div class="sub">
+    依据 Apple Human Interface Guidelines 校准 · 深色主题「Aurora Glass」
+    · 本页即用优化后的样式渲染，所见即应用内效果
+  </div>
+
+  <h2>一、字体层级</h2>
+  <section>
+    <h3>SF Pro 字号阶梯（正文从 14px 下调到 13px）</h3>
+    <div class="scale">
+      <div><span class="spec">Title 2 · 17/600</span><span class="demo t17">面板标题</span></div>
+      <div><span class="spec">Title 3 · 15/600</span><span class="demo t15">区块标题</span></div>
+      <div><span class="spec">Body · 13/400</span><span class="demo t13">正文内容，macOS 原生阅读尺寸</span></div>
+      <div><span class="spec">Callout · 12/400</span><span class="demo t12">次要说明文字</span></div>
+      <div><span class="spec">Subheadline · 11/400</span><span class="demo t11">元信息 · 路径 · 时间戳</span></div>
+      <div><span class="spec">Caption · 10/500</span><span class="demo t10">分组标签</span></div>
+    </div>
+    <div class="note">
+      字体栈首位改为 <code>-apple-system</code>：由系统解析为当前 macOS 的 SF Pro。
+      原实现把 <code>"Segoe UI"</code> 放最前，装了 Office 的 Mac 会误命中 Windows 字体。
+    </div>
+  </section>
+
+  <h2>二、语义色</h2>
+  <section>
+    <h3>对齐 macOS systemColor（保留品牌紫作为 AccentColor）</h3>
+    <div class="swatches">
+      <div class="sw"><div class="dot" style="background:linear-gradient(135deg,#8b7cff,#4d9dff);"></div>
+        <div class="nm">Accent 品牌紫</div><div class="vl">#8b7cff → #4d9dff</div></div>
+      <div class="sw"><div class="dot" style="background:#32d74b;"></div>
+        <div class="nm">成功</div><div class="vl">#32d74b <span style="text-decoration:line-through;opacity:.5">#3ddc97</span></div></div>
+      <div class="sw"><div class="dot" style="background:#ff453a;"></div>
+        <div class="nm">危险</div><div class="vl">#ff453a <span style="text-decoration:line-through;opacity:.5">#ff6b7a</span></div></div>
+      <div class="sw"><div class="dot" style="background:#ffd60a;"></div>
+        <div class="nm">警告</div><div class="vl">#ffd60a <span style="text-decoration:line-through;opacity:.5">#ffc06b</span></div></div>
+      <div class="sw"><div class="dot" style="background:#0a84ff;"></div>
+        <div class="nm">信息</div><div class="vl">#0a84ff <span style="text-decoration:line-through;opacity:.5">#5aa2ff</span></div></div>
+    </div>
+    <div class="note">
+      对比度实测：正文 <code>#e9edf8</code> / 背景 <code>#070a12</code> ≈ 16:1，次要文字 <code>#8a92ab</code> ≈ 6.2:1，均超过 HIG 的 4.5:1 红线。
+    </div>
+  </section>
+
+  <h2>三、圆角与控件</h2>
+  <section>
+    <div class="row">
+      <div class="cell">
+        <span class="tag old">改动前</span>
+        <div class="radius-demo">
+          <div class="rbox" style="border-radius:16px;">16px</div>
+          <div class="rbox" style="border-radius:14px;">14px</div>
+          <div class="rbox" style="border-radius:10px;">10px</div>
+        </div>
+        <div class="note">iOS 尺度，macOS 上显得过于柔软</div>
+      </div>
+      <div class="cell">
+        <span class="tag new">改动后</span>
+        <div class="radius-demo">
+          <div class="rbox" style="border-radius:12px;">12px</div>
+          <div class="rbox" style="border-radius:10px;">10px</div>
+          <div class="rbox" style="border-radius:6px;">6px</div>
+        </div>
+        <div class="note">大容器 12 / 卡片 10 / 小控件 6（HIG 三级）</div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:20px;">按钮：28px 高度 + 6px 圆角 + 焦点环</h3>
+    <div class="btns">
+      <button class="btn">切换账号</button>
+      <button class="btn sec">刷新额度</button>
+      <button class="btn" style="opacity:.4;cursor:not-allowed;">已禁用</button>
+      <span style="font-size:11px;color:var(--muted);">← Tab 键可看到焦点环</span>
+    </div>
+    <div class="note">
+      悬停改为「提亮」而非「上移」——<code>translateY(-1px)</code> 是 iOS 触感语言，macOS 原生按钮不位移。
+    </div>
+  </section>
+
+  <h2>四、十项改动清单</h2>
+  <section>
+    <table>
+      <thead>
+        <tr><th style="width:26px;">#</th><th style="width:150px;">项目</th><th>改动</th><th style="width:60px;">状态</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>1</td><td>字体栈</td><td class="mono">-apple-system 前置，SF Pro 优先</td><td class="ok-mark">已改</td></tr>
+        <tr><td>2</td><td>正文字号</td><td class="mono">14px → 13px</td><td class="ok-mark">已改</td></tr>
+        <tr><td>3</td><td>圆角</td><td class="mono">16/14 → 12/10，按钮 10 → 6</td><td class="ok-mark">已改</td></tr>
+        <tr><td>4</td><td>按钮高度</td><td class="mono">统一 min-height: 28px</td><td class="ok-mark">已改</td></tr>
+        <tr><td>5</td><td>焦点环</td><td class="mono">:focus-visible 紫色 3px 外环</td><td class="ok-mark">已加</td></tr>
+        <tr><td>6</td><td>减少动态</td><td class="mono">响应 prefers-reduced-motion</td><td class="ok-mark">已加</td></tr>
+        <tr><td>7</td><td>数字对齐</td><td class="mono">tabular-nums 防跳动</td><td class="ok-mark">已加</td></tr>
+        <tr><td>8</td><td>语义色</td><td class="mono">对齐 systemGreen/Red/Yellow/Blue</td><td class="ok-mark">已改</td></tr>
+        <tr><td>9</td><td>光晕强度</td><td class="mono">不透明度 13% → 10%</td><td class="ok-mark">已改</td></tr>
+        <tr><td>10</td><td>侧栏毛玻璃</td><td class="mono">backdrop-filter 需窗口 transparent</td><td class="no-mark">待评估</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      第 10 项需要改 <code>tauri.conf.json</code> 开启窗口透明，属于结构性改动，单独评估后再做——
+      在非透明窗口上强行加 <code>backdrop-filter</code> 会糊在纯黑上，比现在更脏。
+    </div>
+  </section>
+
+  <h2>五、有意偏离 HIG 的地方</h2>
+  <section>
+    <table>
+      <thead><tr><th style="width:190px;">偏离</th><th>理由</th></tr></thead>
+      <tbody>
+        <tr><td>用品牌紫而非 systemBlue 作主色</td><td>HIG 允许应用定义 AccentColor，识别度优先于「绝对原生」</td></tr>
+        <tr><td>保留极光渐变背景</td><td>品牌氛围层，已把不透明度压到 10% 保证不干扰阅读</td></tr>
+        <tr><td>不启用全套系统材质</td><td>跨平台（Win/Linux）一致性优先，毛玻璃在 Linux 上支持不稳</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+</div>
+</body>
+</html>

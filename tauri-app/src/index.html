@@ -25,8 +25,10 @@
       --accent:#8b7cff;
       --accent-2:#4d9dff;
       --accent-grad:linear-gradient(135deg,#8b7cff,#4d9dff);
-      --blue:#5aa2ff; --green:#3ddc97; --red:#ff6b7a; --amber:#ffc06b; --purple:#b99cff;
-      --radius:16px;
+      --blue:#0a84ff; --green:#32d74b; --red:#ff453a; --amber:#ffd60a; --purple:#b99cff;
+      /* 圆角对齐 HIG：macOS 比 iOS 克制（小控件 6 / 卡片 10 / 大容器 12），
+         原来 16px 是 iOS 尺度，macOS 上显得过于柔软 */
+      --radius:12px;
       --shadow-sm:0 2px 10px rgba(0,0,0,.25);
       --shadow-md:0 8px 30px rgba(0,0,0,.38);
       --glow-accent:0 0 0 1px rgba(139,124,255,.35),0 4px 24px rgba(109,92,255,.22);
@@ -39,17 +41,29 @@
     ::-webkit-scrollbar-thumb:hover{background:rgba(139,124,255,.4);border:2px solid transparent;background-clip:padding-box;}
     ::selection{background:rgba(139,124,255,.35);}
     body{
-      font-family:"Segoe UI Variable Display","Segoe UI",system-ui,-apple-system,"PingFang SC","Microsoft YaHei UI",sans-serif;
-      background:var(--bg);color:var(--fg);display:flex;width:100vw;height:100vh;font-size:14px;
+      /* 字体栈：-apple-system 必须最前——它由系统解析为当前 macOS 的 SF Pro。
+         原实现把 "Segoe UI" 放在首位，macOS 上若装了 Office 会先命中 Windows 字体。
+         中文由 PingFang SC 接管（SF Pro 不含汉字）。 */
+      font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Segoe UI Variable Display","Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;
+      background:var(--bg);color:var(--fg);display:flex;width:100vw;height:100vh;
+      /* HIG：macOS 正文 13pt（原 14px 偏松） */
+      font-size:13px;
       -webkit-font-smoothing:antialiased;
+      /* 数字用等宽，避免额度/计数刷新时宽度跳动 */
+      font-variant-numeric:tabular-nums;
     }
-    /* 极光光晕背景（固定层，不随滚动） */
+    /* 极光光晕背景（固定层，不随滚动）
+       HIG Deference：氛围层不得压过正文，不透明度上限 10%（原 13%） */
     body::before{
       content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
       background:
-        radial-gradient(900px 520px at -8% -12%, rgba(124,102,255,.13), transparent 60%),
-        radial-gradient(760px 480px at 108% 8%, rgba(64,140,255,.10), transparent 62%),
-        radial-gradient(640px 420px at 55% 118%, rgba(72,220,180,.06), transparent 65%);
+        radial-gradient(900px 520px at -8% -12%, rgba(124,102,255,.10), transparent 60%),
+        radial-gradient(760px 480px at 108% 8%, rgba(64,140,255,.08), transparent 62%),
+        radial-gradient(640px 420px at 55% 118%, rgba(72,220,180,.05), transparent 65%);
+    }
+    /* 尊重系统「减少动态效果」设置（HIG 无障碍要求） */
+    @media (prefers-reduced-motion: reduce){
+      *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important;animation-iteration-count:1 !important;}
     }
     body>*{position:relative;z-index:1;}
 
@@ -69,7 +83,7 @@
     .sidebar > *{flex-shrink:0;}
     .me{
       background:linear-gradient(150deg,rgba(139,124,255,.14),rgba(77,157,255,.07) 55%,rgba(255,255,255,.03));
-      border:1px solid rgba(139,124,255,.28);border-radius:14px;padding:12px;margin-bottom:6px;
+      border:1px solid rgba(139,124,255,.28);border-radius:10px;padding:12px;margin-bottom:6px;
       box-shadow:var(--shadow-sm);position:relative;overflow:hidden;
       /* 修复（issue #3）：原来头像用 float:left，.nm/.id 宽度仍是整行宽，文字从容器左边缘起排
          被头像压住、右侧越界被裁（长账号名尤其明显，id/badge 还会被挤掉）。
@@ -157,18 +171,25 @@
     #boot-log.ok{background:rgba(61,220,151,.08);border-color:rgba(61,220,151,.32);color:#8af0c6;}
 
     button{
-      padding:7px 14px;border:0;border-radius:10px;background:var(--accent-grad);color:#fff;cursor:pointer;
+      /* HIG Regular 控件高度 28px；圆角 6px（小控件标准，原 10px 偏 iOS） */
+      min-height:28px;padding:6px 14px;border:0;border-radius:6px;background:var(--accent-grad);color:#fff;cursor:pointer;
       font-size:12px;font-weight:600;font-family:inherit;letter-spacing:.01em;
-      transition:transform .15s,box-shadow .15s,filter .15s;box-shadow:0 2px 10px rgba(109,92,255,.28);
+      transition:filter .12s,box-shadow .12s;
+      box-shadow:0 1px 4px rgba(0,0,0,.22);
     }
-    button:hover{transform:translateY(-1px);box-shadow:0 6px 18px rgba(109,92,255,.4);filter:brightness(1.06);}
-    button:active{transform:translateY(0);}
-    button:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none;}
+    /* HIG：原生按钮悬停只提亮、不上移（translateY 是 iOS 触感语言） */
+    button:hover{filter:brightness(1.1);box-shadow:0 2px 8px rgba(109,92,255,.28);}
+    button:active{filter:brightness(.95);}
+    button:disabled{opacity:.4;cursor:not-allowed;filter:none;box-shadow:none;}
+    /* 键盘焦点环：HIG 要求键盘可达（原来完全没有，Tab 时看不到位置） */
+    button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,[tabindex]:focus-visible{
+      outline:none;box-shadow:0 0 0 3px rgba(139,124,255,.45);
+    }
     button.secondary{
       background:rgba(255,255,255,.05);color:var(--fg);font-weight:500;
-      border:1px solid var(--line-strong);box-shadow:none;backdrop-filter:blur(6px);
+      border:1px solid var(--line-strong);box-shadow:none;
     }
-    button.secondary:hover{background:rgba(139,124,255,.12);border-color:rgba(139,124,255,.4);box-shadow:0 3px 12px rgba(109,92,255,.18);}
+    button.secondary:hover{background:rgba(139,124,255,.14);border-color:rgba(139,124,255,.45);}
     .links a{color:var(--accent-2);text-decoration:none;font-size:12px;}
     .links a:hover{text-decoration:underline;}
 
@@ -178,7 +199,7 @@
     @media(max-width:1100px){.cards{grid-template-columns:repeat(2,minmax(0,1fr));}}
     @media(max-width:720px){.cards{grid-template-columns:1fr;}}
     .card{
-      background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;position:relative;overflow:hidden;
+      background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;position:relative;overflow:hidden;
       transition:border-color .2s,transform .2s,background .2s;
     }
     .card:hover{border-color:var(--line-strong);background:rgba(255,255,255,.045);transform:translateY(-1px);}
@@ -427,7 +448,7 @@
     /* ============ 宠物旅行 ============ */
     .buddy-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0 2px;margin-bottom:14px;}
     .buddy-state-hero{
-      display:flex;align-items:center;gap:18px;padding:18px;border-radius:16px;position:relative;overflow:hidden;
+      display:flex;align-items:center;gap:18px;padding:18px;border-radius:12px;position:relative;overflow:hidden;
       background:linear-gradient(140deg,rgba(139,124,255,.14),rgba(77,157,255,.06) 60%,rgba(255,255,255,.02));
       border:1px solid rgba(139,124,255,.25);box-shadow:var(--shadow-sm);
     }
