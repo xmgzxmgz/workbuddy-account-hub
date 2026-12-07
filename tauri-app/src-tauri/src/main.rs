@@ -1383,8 +1383,35 @@ fn backup_all() -> Result<Value, String> {
 
 #[tauri::command]
 fn switch_account(uid: String, allow_unverified_write: Option<bool>, migrate_sessions: Option<bool>) -> Result<Value, String> {
-    let r = ops::switch_account_full(&ops::vault_dir(), &uid, allow_unverified_write.unwrap_or(false), migrate_sessions.unwrap_or(false))?;
+    // v0.7.18：必须就地兜住 panic。
+    //
+    // 这是个**同步** command，Tauri 会在 WebView2 的 IPC 回调里直接执行它 —— 也就是
+    // 站在跨 FFI 的边界上。一旦 panic 逃出去就是 "panic in a function that cannot
+    // unwind"，进程以 0xc0000409 直接死掉（用户看到「切换成功了但 Hub 没了」），
+    // 改成 panic=unwind 也救不回来。catch_unwind 把 panic 截在 Rust 侧，转成 Err
+    // 返回前端，Hub 继续存活。
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ops::switch_account_full(
+            &ops::vault_dir(),
+            &uid,
+            allow_unverified_write.unwrap_or(false),
+            migrate_sessions.unwrap_or(false),
+        )
+    }))
+    .map_err(|e| format!("切换过程中发生内部错误（已拦截，Hub 未退出）：{}", panic_payload_msg(&*e)))??;
     Ok(serde_json::to_value(r).unwrap_or(Value::Null))
+}
+
+/// 从 `catch_unwind` 的 payload 里取出可读消息（`panic!("{}", x)` 落成 String，
+/// `panic!("字面量")` 落成 &str，其余形态无法还原）。
+fn panic_payload_msg(e: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = e.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = e.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "未知 panic（payload 不是字符串）".to_string()
+    }
 }
 
 #[tauri::command]
@@ -1542,5 +1569,44 @@ fn spawn_renew_guard(app: tauri::AppHandle) {
 }
 
 fn main() {
+    install_panic_logger();
     run();
+}
+
+/// v0.7.18 诊断：把 panic 落盘。
+///
+/// 背景：release 原本 `panic = "abort"` + `strip = true`，切换账号的最后一步一旦
+/// panic，进程直接以 0xc0000409 退出 —— 没有消息、没有日志、没有符号，用户只看到
+/// 「切换成功了但 Hub 没了」，从外部完全无法定位（连续两次崩溃偏移都是 0x48e5c5，
+/// 而那只是 abort 实现里的 __fastfail，反查不到调用点）。
+///
+/// 这里先记「消息 + 完整回溯 + 行号」到 exe 同级 `hub_panic.log`，再照常继续；
+/// 配合 Cargo.toml 改 unwind 后，单个 command 的 panic 不会再终止整个进程。
+fn install_panic_logger() {
+    let log_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("hub_panic.log")))
+        .unwrap_or_else(|| std::env::temp_dir().join("hub_panic.log"));
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = {
+            let d = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            format!("{}.{:03}", d.as_secs(), d.subsec_millis())
+        };
+        let text = format!(
+            "=== PANIC @ {ts} ===\n{info}\n--- backtrace ---\n{}\n\n",
+            std::backtrace::Backtrace::force_capture()
+        );
+        eprintln!("{text}");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+        {
+            use std::io::Write as _;
+            let _ = f.write_all(text.as_bytes());
+            let _ = f.flush();
+        }
+    }));
 }
