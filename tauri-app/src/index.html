@@ -212,13 +212,49 @@
       button.secondary{border-width:2px;}
       .acc.active{border-width:2px;}
     }
-    /* HIG Accessibility：Reduce Transparency 开启时材质应退化为实色，
-       否则半透明层叠会让低视力用户读不清 */
+    /* ============ Liquid Glass（macOS 26+ 视觉语言） ============
+       为什么这里 CSS 模拟是「真」的：窗口已设 transparent:true，
+       WebView 背后就是真实桌面/其他窗口，backdrop-filter 模糊的是真内容，
+       不是窗口自身背景（后者才是假玻璃）。
+       做不到的：Liquid Glass 的镜面折射与边缘光线弯折，那需要 NSGlassEffectView。
+       这里用「模糊 + 饱和提升 + 顶部高光线 + 内描边」近似主体质感。 */
+    .glass{
+      background:rgba(255,255,255,.055);
+      backdrop-filter:blur(30px) saturate(180%);
+      -webkit-backdrop-filter:blur(30px) saturate(180%);
+      border:1px solid rgba(255,255,255,.10);
+      box-shadow:
+        inset 0 1px 0 rgba(255,255,255,.14),
+        inset 0 -1px 0 rgba(255,255,255,.04),
+        0 8px 32px rgba(0,0,0,.28);
+    }
+    /* 侧栏：整块玻璃，模糊强度最高（面积大、背后内容多）
+       ⚠️ 不透明度是「玻璃感」与「可读性」的平衡点：
+       .42 太透 → 侧栏文字变灰、对比度跌破 4.5:1（实测截图后果断回调）
+       .58 既保留壁纸透出，又能让正文稳定可读 */
+    .sidebar{
+      background:rgba(16,20,32,.58) !important;
+      backdrop-filter:blur(40px) saturate(185%);
+      -webkit-backdrop-filter:blur(40px) saturate(185%);
+      border-right:1px solid rgba(255,255,255,.09);
+      box-shadow:inset -1px 0 0 rgba(0,0,0,.2), inset 1px 0 0 rgba(255,255,255,.05);
+    }
+    /* 面板/卡片：轻玻璃，避免整屏全是模糊导致 GPU 压力与视觉噪音 */
+    .panel,.card,.topbar{
+      backdrop-filter:blur(18px) saturate(150%);
+      -webkit-backdrop-filter:blur(18px) saturate(150%);
+      border-color:rgba(255,255,255,.09);
+      box-shadow:inset 0 1px 0 rgba(255,255,255,.07), var(--shadow-sm);
+    }
+    /* 减少透明或低性能设备：退回实色，避免大面积模糊 */
     @media (prefers-reduced-transparency: reduce){
       body{background:var(--bg);}
-      .sidebar{background:var(--panel-solid);}
       .main{background:var(--bg);}
       body::before{display:none;}
+      .sidebar,.panel,.card,.topbar,.glass{
+        backdrop-filter:none !important;-webkit-backdrop-filter:none !important;
+        background:var(--panel-solid) !important;
+      }
     }
     .links a{color:var(--accent-2);text-decoration:none;font-size:12px;}
     .links a:hover{text-decoration:underline;}
