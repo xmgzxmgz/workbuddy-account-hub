@@ -25,7 +25,11 @@ reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
 
 [profile.release]
-panic = "abort"
+# 必须为 unwind：catch_unwind（见 account_ops 的 leveldb_err_str /
+# migrate_renderer_pin_state）在 abort 模式下是空操作 —— 而这里的 catch 不是为了
+# 吞异常，是因为第三方 leveldb 0.8.6 会在**错误格式化**这一步 panic，
+# abort 会让它变成不可拦截的进程终止。
+panic = "unwind"
 strip = true
 opt-level = "s"
 
