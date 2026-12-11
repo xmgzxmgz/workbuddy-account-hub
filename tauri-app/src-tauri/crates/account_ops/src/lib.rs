@@ -1980,6 +1980,20 @@ fn guard_target(vault: &Path, key: &str) -> Result<(), String> {
             请在官方客户端重新登录该账号后再试。"
         )),
         _ => {
+            // v0.7.21：探测失败不再盲放行。
+            // 此前 state=error（WAF 403 / 429 / 网络异常）会落到这里直接 Ok ——
+            // 而本机已知 WAF 会拦缺 UA 的 rustls 请求（403），等于体检永远形同虚设：
+            // 切到 RT 已吊销的号 → 客户端启动 401 → auth-loss-observer 强制登出
+            // →「对话全没了」（2026-12-11 用户实测，preflight 明明一发就能发现 401）。
+            // 保守拦截：探测不到健康证据就不切。探测是一发只读请求，重试即可恢复。
+            if st == "error" {
+                let label = pf.get("label").and_then(|x| x.as_str()).unwrap_or("未知");
+                let detail = pf.get("detail").and_then(|x| x.as_str()).unwrap_or("");
+                return Err(format!(
+                    "TARGET_PROBE_FAILED:{key}|无法确认目标账号登录态健康（{label}：{detail}）。\
+                    已拒绝盲切 —— 直接重试一次通常就能恢复；若持续失败请检查网络或代理设置。"
+                ));
+            }
             // 熔断检查兜底（本地过期但状态文件里已有连败记录）
             let m = load_states(vault);
             if let Some(e) = m.get(key) {

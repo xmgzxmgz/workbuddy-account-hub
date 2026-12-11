@@ -579,13 +579,16 @@ async function switchTo(uid) {
       const msg = String(e);
       // v0.7.6：切换前体检（借鉴 Manager 的 account_risk_events 熔断设计）
       // TARGET_REVOKED / TARGET_PAUSED / TARGET_NO_LOGIN —— 明确拒绝，不写回死 token
-      if (msg.startsWith('TARGET_REVOKED:') || msg.startsWith('TARGET_PAUSED:') || msg.startsWith('TARGET_NO_LOGIN:')) {
+      // v0.7.21：新增 TARGET_PROBE_FAILED —— 体检探测失败（WAF 403 / 429 / 网络异常）也拒绝切换。
+      // 此前这类状态直接放行，切到 RT 已吊销的号 → 客户端 401 → 强制登出 → 对话全消失。
+      if (msg.startsWith('TARGET_REVOKED:') || msg.startsWith('TARGET_PAUSED:') || msg.startsWith('TARGET_NO_LOGIN:') || msg.startsWith('TARGET_PROBE_FAILED:')) {
         const detail = msg.split('|').slice(1).join('|');
         const kind = msg.split(':')[0];
         const titleMap = {
           TARGET_REVOKED: '目标账号登录态已失效 — 已拒绝切换',
           TARGET_PAUSED: '目标账号已熔断 — 已拒绝切换',
           TARGET_NO_LOGIN: '目标账号无登录态快照 — 已拒绝切换',
+          TARGET_PROBE_FAILED: '无法确认目标账号登录态 — 已拒绝盲切',
         };
         switchingUid = null;
         try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e2) {}
