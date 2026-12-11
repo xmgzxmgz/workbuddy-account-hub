@@ -30,7 +30,15 @@ window.__TAURI__ = { core: { invoke: async (cmd, args) => {
   if (cmd === 'get_all') return { ok: true, current_uid: 'AAA', login: { uid: 'AAA', nickname: '当前', type: 'ultimate' }, jwt: { remaining_days: 20 }, env: {}, registered_accounts: [], local_accounts: { accounts: [] } };
   if (cmd === 'list_accounts') return [{ uid: 'AAA', key: 'AAA', nickname: '当前', has_snapshot: true }, { uid: 'BBB', key: 'BBB', nickname: '目标', has_snapshot: true }];
   if (cmd === 'client_arch') return { version: '5.9.3', launcher: false };
-  if (cmd === 'switch_account') return { uid: args.uid, message: 'mock ok' };
+  if (cmd === 'switch_account') {
+    // v0.7.17：模拟 5.12+ 双层架构——首次必抛 UNVERIFIED_WRITE，逼 switchTo 走
+    // "确认后带 allowUnverifiedWrite 重试" 的分支（v0.7.15/0.7.16 在这里 ReferenceError）
+    if (window.__mockUnverified && !window.__mockUnverifiedUsed) {
+      window.__mockUnverifiedUsed = true;
+      throw 'UNVERIFIED_WRITE:5.12.3|写回路径未验证，需人工确认';
+    }
+    return { uid: args.uid, message: 'mock ok' };
+  }
   return { ok: true };
 } } };
 // 同步立即执行：脚本位于 body 末尾，DOM 已就绪，不依赖 load/timeout（CI 虚拟时间下最稳）
@@ -75,25 +83,56 @@ function runSmoke() {
 
   // v0.7.5：核心功能断言——switchTo 必须传 migrateSessions
   // （v0.7.1~0.7.4 漏传，后端 unwrap_or(false) 让"会话跟随默认开"静默失效）
-  try {
-    switchTo('BBB').then(() => {
-      const sw = (window.__calls || []).filter(c => c.cmd === 'switch_account');
-      const a = (sw[0] && sw[0].args) || {};
-      const ok = sw.length === 1 && a.uid === 'BBB' && a.migrateSessions === true
-                 && typeof a.allowUnverifiedWrite === 'boolean';
-      out.push('SWITCH=' + (ok ? 'ok' : 'FAIL:' + JSON.stringify(a)));
-      const pre2 = document.createElement('pre');
-      pre2.id = 'switch-check';
-      pre2.textContent = out.join('\\n');
-      document.body.appendChild(pre2);
-    }).catch(e => {
-      out.push('SWITCH=THREW:' + (e && e.message));
-      const pre2 = document.createElement('pre');
-      pre2.id = 'switch-check';
-      pre2.textContent = out.join('\\n');
-      document.body.appendChild(pre2);
-    });
-  } catch (e) { out.push('SWITCH=THREW:' + (e && e.message)); }
+  // v0.7.17：补第二个场景——UNVERIFIED_WRITE 重试分支。
+  // 旧用例的 mock 永远成功，从没进过 catch 分支，于是 v0.7.15/16 把
+  // const migrate 写在 try 里、catch 里引用的作用域错误一路漏到发版：
+  // 5.12+ 客户端点切换 100% 弹 "ReferenceError: migrate is not defined"。
+  const runSwitchChecks = async () => {
+    const res = [];
+
+    // 场景 A：常规切换
+    await switchTo('BBB');
+    let sw = window.__calls.filter(c => c.cmd === 'switch_account');
+    let a = (sw[0] && sw[0].args) || {};
+    res.push('SWITCH=' + (sw.length === 1 && a.uid === 'BBB' && a.migrateSessions === true
+      && typeof a.allowUnverifiedWrite === 'boolean' ? 'ok' : 'FAIL:' + JSON.stringify(a)));
+
+    // 场景 B：5.12+ → 首次抛 UNVERIFIED_WRITE → 用户确认 → 带 allow 重试
+    window.__mockUnverified = true;
+    window.__mockUnverifiedUsed = false;
+    const mark = window.__calls.length;
+    let pushed = false;
+    const p = switchTo('BBB');
+    // 等确认框弹出后点「仍要切换」（switchTo 内部 await confirmModal，不点会一直挂着）
+    for (let i = 0; i < 300; i++) {
+      if (document.getElementById('confirm-modal')?.classList.contains('show')) {
+        confirmDismiss(true); pushed = true; break;
+      }
+      await new Promise(r => setTimeout(r, 20));
+    }
+    await p;
+    const sw2 = window.__calls.slice(mark).filter(c => c.cmd === 'switch_account');
+    const b = (sw2[1] && sw2[1].args) || {};
+    res.push('SWITCH_RETRY=' + (pushed && sw2.length === 2
+      && sw2[0].args.allowUnverifiedWrite === false
+      && b.allowUnverifiedWrite === true && b.migrateSessions === true
+      ? 'ok' : 'FAIL:' + JSON.stringify({ pushed, calls: sw2.map(c => c.args) })));
+    return res;
+  };
+
+  runSwitchChecks().then(res => {
+    out.push(...res);
+    const pre2 = document.createElement('pre');
+    pre2.id = 'switch-check';
+    pre2.textContent = out.join('\\n');
+    document.body.appendChild(pre2);
+  }).catch(e => {
+    out.push('SWITCH=THREW:' + (e && e.message));
+    const pre2 = document.createElement('pre');
+    pre2.id = 'switch-check';
+    pre2.textContent = out.join('\\n');
+    document.body.appendChild(pre2);
+  });
 }
 </script></body>`);
 writeFileSync(join(tmp, 'index.html'), html);
@@ -137,9 +176,15 @@ const rec = (out.match(/RECURSION=([^\n]*)/) || [,'?'])[1];
 if (rec !== 'ok') { console.error('FAIL 递归哨兵:', rec); fail = 1; }
 else console.log('✓ NotifyCenter 无递归（push×20）');
 
-const sw = (out.match(/SWITCH=([^\n]*)/) || [,'?'])[1];
+const sw = ((out.match(/SWITCH=([^\n]*)/) || [,'?'])[1] || '').trim();
 if (sw !== 'ok') { console.error('FAIL switchTo:', sw); fail = 1; }
 else console.log('✓ switchTo 参数完整（uid/allowUnverifiedWrite/migrateSessions）');
+
+// v0.7.17 回归：5.12+ 的 UNVERIFIED_WRITE 重试分支必须真的发出第二次 invoke
+// （v0.7.15/16 在这里 ReferenceError，切换 100% 失败）
+const sretry = ((out.match(/SWITCH_RETRY=([^\n]*)/) || [,'?'])[1] || '').trim();
+if (sretry !== 'ok') { console.error('FAIL switchTo 5.12+ 重试分支:', sretry); fail = 1; }
+else console.log('✓ switchTo 5.12+ 未验证写回重试分支（migrate 作用域正确）');
 
 rmSync(tmp, { recursive: true, force: true });
 process.exit(fail);
