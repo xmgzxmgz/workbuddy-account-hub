@@ -1423,26 +1423,24 @@ pub fn switch_account_full(
         }
     }
 
+    // ⚠️ v0.7.17 关键修复（5.12.3 掉登录根因）：
+    // 官方 5.11.x 起在 auth 目录旁写三类别名文件，切换后残留会让客户端把"文件被替换"
+    // 识别成「当前会话被顶掉」，进而走 auth.loss 强制登出（renderer.auth_expired →
+    // confirmed_expiry），严重时还会调 /v2/auth/logout 把**上一个账号**的服务端会话吊销
+    // （实测：切一次号，另一个账号的 refreshToken 变成 invalid_grant: refresh token revoked）。
+    //   1. `<auth>.observation.json`（5.12 起带 origin hash 后缀，{sessionId,identity,active}）
+    //   2. `<auth>.logout-origin.json`（登出归因，含 reason/trigger/marker）
+    //   3. `<auth>.logged-out`（退出标记，优先级高于 auth.info 内容 —— 见 workbuddy-switch#138）
+    // 必须在**启动客户端之前**清掉，让客户端按新的登录态从零重建（走官方自己的路径最稳）。
+    // 旧实现在 launch_workbuddy() 之后才删，存在竞态：客户端启动第一件事就读到了旧 identity。
+    let sidecar_dir = auth_file().and_then(|p| p.parent().map(|x| x.to_path_buf()));
+    let sidecar_removed = clean_auth_sidecars(sidecar_dir.as_deref(), &target_uid);
+
     // ⚠️ 关键修复：切换成功后由 Rust 直接重启 WorkBuddy，不再依赖前端 setTimeout。
     // 避免前端定时器未触发/异常时 WB 被杀了却不重启（用户报告的「闪退/不重启」根因之一）。
     // 仅当初次在运行时才重启（保持原有语义，不误开未运行的 WB）；启动失败忽略，用户可手动打开。
     if was_running {
         let _ = launch_workbuddy();
-    }
-    // v0.7.6：官方 5.11.x 新增 observation.json（{sessionId, identity, active}）。
-    // Hub 写回 auth.info 但不动它 → 客户端读到 identity 与登录态不符，可能判"登录异常"并强制登出。
-    // 安全做法：删掉旧文件，让客户端按新登录态重建（重建是官方自己的路径，最稳）。
-    if let Some(dir) = wb_api::auth_candidates().iter().find(|p| p.exists()).and_then(|p| p.parent().map(|x| x.to_path_buf())) {
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let n = e.file_name();
-                if let Some(s) = n.to_str() {
-                    if s.starts_with("workbuddy-desktop.info.") && s.ends_with(".observation.json") {
-                        let _ = std::fs::remove_file(e.path());
-                    }
-                }
-            }
-        }
     }
 
     // 切换后由前端在确认 WorkBuddy 无任务运行后，调用 restart_workbuddy 重启 WorkBuddy 生效
@@ -1478,6 +1476,10 @@ pub fn switch_account_full(
                 if a > 0 || mm > 0 || rr > 0 {
                     m.push_str(&format!("；分组空间已对齐（归属 {a}、合并重名 {mm}、重定向会话 {rr}）"));
                 }
+            }
+            // v0.7.17：把"清掉了几份客户端状态别名"透出来，方便确认防掉登录是否生效
+            if sidecar_removed > 0 {
+                m.push_str(&format!("；已清理 {sidecar_removed} 份旧会话标记（防止客户端误判登录过期）"));
             }
             m
         },
@@ -2741,6 +2743,39 @@ fn open_leveldb_with_retry(dir: &Path) -> Result<Database<BytesKey>, String> {
 ///   因此本函数【绝不改写 uid】，只把 account/accounts/allAccounts 指向目标账号【真实 uid】，
 ///   并保留 allAccounts 中其他账号的【真实 uid + 真实昵称】条目（合并而非覆盖），
 ///   使两个账号在登录态里都真实存在、可互相切回，且昵称不被污染。
+/// 清理 auth 目录旁的客户端状态别名文件（v0.7.17）。
+///
+/// 官方 5.11~5.12 在 `<auth>.info` 同目录额外写这些文件，它们是**按会话/身份**生成的：
+///   · `<auth>.info.<hash>.observation.json` —— 观测台账（sessionId / identity / active）
+///   · `<auth>.info.logout-origin.json`      —— 上一次登出的归因（reason / trigger / marker）
+///   · `<auth>.info.logged-out`              —— 显式退出标记（存在即优先于 auth 内容）
+/// 切换账号后身份已变，这些残留会被客户端当成「当前会话被替换」的证据：
+/// 轻则弹「登录已过期」并清空本地登录态，重则调 `/v2/auth/logout` 用**旧账号的 RT**
+/// 吊销它的服务端会话（实测把另一个号直接打成 invalid_grant: refresh token revoked）。
+///
+/// 因此写回 auth.info 之后、启动客户端之前必须清干净，让客户端从零重建。
+/// 返回删除的文件数（诊断用）。
+fn clean_auth_sidecars(dir: Option<&Path>, _uid: &str) -> usize {
+    let Some(dir) = dir else { return 0 };
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut removed = 0usize;
+    for e in rd.flatten() {
+        let Some(name) = e.file_name().to_str().map(|s| s.to_string()) else { continue };
+        let is_auth_family = name.starts_with("workbuddy-desktop.info")
+            || name.starts_with("Tencent-Cloud.coding-copilot.info");
+        if !is_auth_family { continue; }
+        // 注意：.logout-origin.json 的写入是 tmp + rename，也可能留下 `<名>.<pid>.tmp`
+        let stale = name.contains(".observation.json")
+            || name.contains(".logout-origin.json")
+            || name.ends_with(".logged-out")
+            || name.ends_with(".tmp");
+        if stale && std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn switch_auth_to(src_auth: &Path, uid: &str) -> Result<(), String> {
     let src_s = std::fs::read_to_string(src_auth).map_err(|e| format!("读取目标登录态失败: {e}"))?;
     let mut target: serde_json::Value =
@@ -2806,6 +2841,14 @@ fn switch_auth_to(src_auth: &Path, uid: &str) -> Result<(), String> {
     out["account"] = acc_entry.clone();
     // accounts 数组：放目标账号真实条目（单元素；WorkBuddy 多账号切换实际看 allAccounts）
     out["accounts"] = Value::Array(vec![target_entry.clone()]);
+
+    // v0.7.17：把 auth.lastRefreshTime 对齐到当前时刻。
+    // 客户端启动后按它算 refresh 冷却；若快照里是"几天前"的时间，客户端会在启动 1 秒内
+    // 抢着 refresh——一旦该账号 RT 已被轮换/吊销，这次 401 会立刻触发强制登出。
+    // 对齐后客户端会先用现有 AT 正常工作，把 refresh 推迟到冷却结束（AT 剩余有效期通常足够）。
+    if let Some(a) = out.get_mut("auth").and_then(|v| v.as_object_mut()) {
+        a.insert("lastRefreshTime".to_string(), json!(now_ms() as i64));
+    }
 
     // 写回当前登录态文件（uid 保持真实，token 为目标真实 token）
     //

@@ -12,6 +12,42 @@
 
 ---
 
+## v0.7.17（2026-12-11）— 🛡 官方 5.12.3「切号后自动退出登录」修复
+
+**现象**：切到 A 号正常，再从 A 切到 B，B 起来几秒就弹「登录已过期」，而且**其他账号也跟着掉登录**。
+
+**根因（实测证据）**：官方 5.12.3 新增 `auth-loss-observer`（daemon.auth），
+任何一次业务请求返回 `category=auth` 都直接判 `confirmed_expiry` → 立即强制登出，
+并在 auth 目录写 `<auth>.info.logout-origin.json`：
+
+```json
+{"reason":"session_expired","intent":"unexpected","trigger":"renderer.auth_expired",
+ "evidence":{"signal.kind":"confirmed_expiry"},"process":"workbuddy-daemon"}
+```
+
+它把「auth.info 被外部整份替换」识别成「当前会话被顶掉」，于是：
+1. 清空本地登录态并弹过期框；
+2. 更狠的是调 `/v2/auth/logout`（`revokeServerSession: true`）把**被杀掉的那个会话**吊销 ——
+   实测另一个号的 refreshToken 直接变成 `invalid_grant: refresh token revoked`。
+
+同时新版把 `allAccounts` 登记表收缩到「只剩当前账号」，所以 UI 上其他账号集体消失。
+
+**修复**
+| 项 | 做法 |
+|---|---|
+| 清理时机 | `clean_auth_sidecars()` 提到 `launch_workbuddy()` **之前**（旧实现是先启动后删 → 竞态，客户端第一眼就读到旧 identity） |
+| 清理范围 | `.observation.json`（5.12 起带 origin hash 后缀）、`.logout-origin.json`、`.logged-out`（见 workbuddy-switch#138）、`.tmp` 残留 |
+| refresh 防抖 | 写回时把 `auth.lastRefreshTime` 对齐到现在，客户端启动不再 1 秒内抢 refresh（RT 若已失效，那次 401 会立刻登出） |
+| 切换提示 | 明确报「已清理 N 份旧会话标记」 |
+
+**仍需注意（架构限制）**：文件替换式切换对上「revoke 服务端会话」这个机制本质上是打补丁。
+社区验证过的彻底做法是**换目录不换文件**（auth 目录做成 symlink 指向 `auth-store/<账号>/`），
+让客户端看到的始终是「没变过的目录」。后续考虑迁移。
+
+**配套**：`repair-workbuddy-accounts.sh` 重建 allAccounts 登记表（只动登记表，不动 token）。
+
+---
+
 ## v0.7.16（2026-12-07）— 🐧 正式支持 Linux（社区 PR #9）
 
 **此前中枢只能跑 macOS/Windows**：Linux 版 WorkBuddy 客户端的登录态根本识别不到，
