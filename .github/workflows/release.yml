@@ -70,6 +70,16 @@ jobs:
           npm install --no-audit --no-fund
           npx tauri build --bundles deb,appimage
 
+      # Release 由 build-windows 并发创建；Linux job 先跑完时它还不存在 → 「release not found」。
+      # 这里幂等兜底，避免每次发版都要手动 rerun（v0.7.16/17/18 连续踩了三次）。
+      - name: Ensure release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
+            || gh release create "${GITHUB_REF_NAME}" \
+                 --title "WorkBuddy Account Hub ${GITHUB_REF_NAME}" --generate-notes
+
       - name: Attach Linux artifacts to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
