@@ -12,7 +12,7 @@
 
 ---
 
-## 未发布 — 🐞 修 5.12+ 客户端切换账号必抛 `ReferenceError: migrate is not defined`
+## v0.7.18（2026-12-11）— 🐞 修 5.12+ 客户端切换账号必抛 `ReferenceError: migrate is not defined`
 
 **Windows/macOS 上的 WorkBuddy 5.12+（双层架构）切换账号 100% 失败**，toast 恒为
 `切换失败: ReferenceError: migrate is not defined`，后端 `switch_account` 从未被调用
