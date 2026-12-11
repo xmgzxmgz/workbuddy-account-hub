@@ -1473,8 +1473,9 @@ pub fn switch_account_full(
                 let a = spaces_fix.get("aligned").and_then(|x| x.as_u64()).unwrap_or(0);
                 let mm = spaces_fix.get("dup_merged").and_then(|x| x.as_u64()).unwrap_or(0);
                 let rr = spaces_fix.get("session_redirected").and_then(|x| x.as_u64()).unwrap_or(0);
-                if a > 0 || mm > 0 || rr > 0 {
-                    m.push_str(&format!("；分组空间已对齐（归属 {a}、合并重名 {mm}、重定向会话 {rr}）"));
+                let aa = spaces_fix.get("automations_aligned").and_then(|x| x.as_u64()).unwrap_or(0);
+                if a > 0 || mm > 0 || rr > 0 || aa > 0 {
+                    m.push_str(&format!("；分组空间已对齐（归属 {a}、合并重名 {mm}、重定向会话 {rr}、任务归位 {aa}）"));
                 }
             }
             // v0.7.17：把"清掉了几份客户端状态别名"透出来，方便确认防掉登录是否生效
@@ -2176,6 +2177,16 @@ pub fn repair_spaces(db: &Path, uid: &str) -> Result<Value, String> {
         .execute("UPDATE spaces SET user_id = ?1 WHERE deleted_at = -1 AND user_id != ?1", [uid])
         .map_err(|e| format!("对齐 spaces.user_id 失败: {e}"))?;
 
+    // 1.5) 定时任务归属对齐（用户反馈「切换后对话过去了，账号/任务没过去」）
+    //
+    // migrate_sessions_user_id() 只迁 from_uid 名下的 automations —— 历史残留
+    //（如已被吊销、此后再没当过切换源的账号）的任务会永远挂在旧 uid 下。
+    // 与 spaces 的宽语义保持一致：本机就是「一人多号、一次激活一个」，任务全归当前号。
+    // 客户端旧版本无此表则忽略。
+    let auto_aligned = conn
+        .execute("UPDATE automations SET owner_user_id = ?1 WHERE owner_user_id != ?1", [uid])
+        .unwrap_or(0);
+
     // 2) 同名去重（优先保留当前账号名下的，其次保留最新创建的）
     let mut rows: Vec<(String, String)> = Vec::new();
     {
@@ -2227,6 +2238,7 @@ pub fn repair_spaces(db: &Path, uid: &str) -> Result<Value, String> {
         "session_redirected": redirected,
         "primary_filled": filled,
         "spaces_total": keep.len(),
+        "automations_aligned": auto_aligned,
     }))
 }
 
