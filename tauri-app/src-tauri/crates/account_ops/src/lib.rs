@@ -2347,6 +2347,21 @@ pub fn migrate_sessions_user_id(from_uid: &str, to_uid: &str) -> Result<(i64, i6
         [to_uid, from_uid],
     );
 
+    // 分组空间归属改写（issue #10 现象二）
+    //
+    // 症状：sessions 跟着走了、spaces 全挂在旧 uid 下 → 客户端按当前 uid 过滤分组时
+    // 下拉恒为空，那批带 space_id 的会话在分组视图里看不到，用户感知就是「对话没带过来」。
+    //
+    // 为什么不只依赖切换后的 repair_spaces()：
+    //   1. repair_spaces 只在 switch_account 成功时被调用；一旦切换中途报错就整段跳过
+    //   2. 它做的是「所有活跃 space 全归当前 uid」，语义比这里更宽 —— 迁移只该动本账号的
+    // 这里只把 from_uid 名下的转过去，与 sessions 的迁移口径保持一致（不会误抢别人的分组）。
+    // 旧客户端（5.11.2 之前）没有 spaces 表 → 忽略错误。
+    let _ = conn.execute(
+        "UPDATE spaces SET user_id = ?1 WHERE user_id = ?2",
+        [to_uid, from_uid],
+    );
+
     Ok((s_changed as i64, a_changed as i64))
 }
 
@@ -2563,9 +2578,9 @@ pub fn migrate_renderer_pin_state(from_uid: &str, to_uid: &str) -> Result<(), St
     })) {
         Ok(r) => r,
         Err(e) => {
-            let msg = if let Some(s) = (&*e).downcast_ref::<&str>() {
+            let msg = if let Some(s) = (*e).downcast_ref::<&str>() {
                 (*s).to_string()
-            } else if let Some(s) = (&*e).downcast_ref::<String>() {
+            } else if let Some(s) = (*e).downcast_ref::<String>() {
                 s.clone()
             } else {
                 "未知 panic（payload 不是字符串）".to_string()

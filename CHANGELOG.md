@@ -12,6 +12,30 @@
 
 ---
 
+## v0.7.19（2026-12-11）— 🔗 分组空间随会话一起迁移
+
+issue #10 现象二：切换后 `sessions` 归到新账号，但 `spaces` 全挂在旧 uid 下。
+客户端渲染分组时按当前 uid 过滤 → 分组下拉恒空、带 `space_id` 的会话在分组视图里看不到，
+用户感知就是「切换了但对话没带过来」。
+
+**为什么之前没修**：`repair_spaces()` 确实会改 `spaces.user_id`，但它只在
+`switch_account` **成功返回后**才调用。而 v0.7.15~17 的切换在前端就抛
+`ReferenceError`（见 v0.7.18），后端压根没执行 → `repair_spaces` 也从未跑过。
+所以现象二的根因其实是现象一的连锁反应。
+
+**改动**
+- `migrate_sessions_user_id()` 新增 `UPDATE spaces SET user_id = ?1 WHERE user_id = ?2`
+  —— 与 sessions 同口径，只转本账号名下的分组，不会误抢其他账号的空间
+  （`repair_spaces()` 的语义更宽：把所有活跃 space 全归当前 uid，两者互补而非替代）
+- 修正 PR #12 引入的 2 处 clippy（`(&*e)` 多余借用）
+
+**注意**：issue 报告的环境里那 22 个分组属于旧账号，升级到本版后**需要再切换一次**才会迁移过去
+（迁移发生在切换动作里）。已经错位的历史数据不会自动修复。
+
+验证：cargo test 22 套件全过、clippy 0。
+
+---
+
 ## v0.7.18（2026-12-11）— 🐞 修 5.12+ 客户端切换账号必抛 `ReferenceError: migrate is not defined`
 
 **Windows/macOS 上的 WorkBuddy 5.12+（双层架构）切换账号 100% 失败**，toast 恒为
