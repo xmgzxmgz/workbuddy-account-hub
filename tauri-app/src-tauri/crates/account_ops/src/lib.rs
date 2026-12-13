@@ -3341,16 +3341,23 @@ fn workbuddy_main_pids_macos() -> Vec<u32> {
 /// WorkBuddy 是否正在运行（精确匹配主进程，排除 Hub 自身）
 pub fn is_workbuddy_running() -> bool {
     if cfg!(target_os = "macos") {
-        // v0.7.23：主进程 PID（lsof 按二进制路径）为准；Helper 子进程带全路径、
-        // pgrep 可匹配，作为主进程短暂不可见时的兜底（子进程随主进程存活）。
-        if !workbuddy_main_pids_macos().is_empty() {
-            return true;
+        // macOS 专用函数被 #[cfg(target_os = "macos")] 门控，同 Linux/Windows 分支：
+        // 必须用编译期 #[cfg] 包裹，否则 Linux/Windows 构建时 not found in this scope。
+        #[cfg(target_os = "macos")]
+        {
+            // v0.7.23：主进程 PID（lsof 按二进制路径）为准；Helper 子进程带全路径、
+            // pgrep 可匹配，作为主进程短暂不可见时的兜底（子进程随主进程存活）。
+            if !workbuddy_main_pids_macos().is_empty() {
+                return true;
+            }
+            Command::new("pgrep")
+                .args(["-f", "/Applications/WorkBuddy.app/Contents/Frameworks/"])
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
         }
-        Command::new("pgrep")
-            .args(["-f", "/Applications/WorkBuddy.app/Contents/Frameworks/"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        #[cfg(not(target_os = "macos"))]
+        { false }
     } else if cfg!(target_os = "linux") {
         // Linux 专用检测函数被 #[cfg] 门控，逻辑同 Windows 分支的编译期包裹写法
         #[cfg(target_os = "linux")]
@@ -3376,6 +3383,12 @@ pub fn quit_workbuddy() -> Result<(), String> {
         // 旧逻辑靠 pgrep -f 全路径判活，主进程 argv[0] 是短名 "Electron" 永远匹配不到，
         // 第一轮轮询就误判"已退出"立即返回 → 客户端还在优雅退出中，Hub 抢写 auth.info，
         // 垂死的客户端退出时又把旧身份写回覆盖 → 切换"成功"但账号没换（写回竞态）。
+        //
+        // macOS 专属函数/命令必须编译期 #[cfg] 包裹（同 Linux/Windows 分支写法），
+        // 否则 Linux/Windows 构建时 `workbuddy_main_pids_macos` not found in this scope
+        //（CI v0.7.24 实测失败根因）。
+        #[cfg(target_os = "macos")]
+        {
         let mut pids = workbuddy_main_pids_macos();
         let _ = Command::new("osascript")
             .args(["-e", "tell application \"WorkBuddy\" to quit"])
@@ -3412,6 +3425,9 @@ pub fn quit_workbuddy() -> Result<(), String> {
         } else {
             Err("WorkBuddy 未能完全退出，已中止切换（请手动关闭后重试）".into())
         }
+        }
+        #[cfg(not(target_os = "macos"))]
+        { Err("当前平台不支持退出 WorkBuddy".into()) }
     } else if cfg!(target_os = "linux") {
         // ① 优雅退出：flatpak kill 发 SIGTERM 给整个应用；原生安装 pkill -TERM 精确进程名。
         //    Electron 对 SIGTERM 会正常走退出流程、释放 workbuddy.db 与 leveldb 锁。
