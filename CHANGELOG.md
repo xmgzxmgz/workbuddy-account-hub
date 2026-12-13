@@ -12,6 +12,56 @@
 
 ---
 
+## v0.7.23（2026-12-13）— 🚧 macOS 写回竞态：切换「成功」但账号没换（实测根因）
+
+**用户实测**：切换完成、对话搬迁成功，但客户端显示的还是原账号——「对话过去了，账号没过去」。
+
+**根因（本机实测确认）**：macOS 上 WorkBuddy 主进程的 argv[0] 是**短名 `Electron`**（lsof
+可见二进制全路径，但 `pgrep -f /Applications/WorkBuddy.app/Contents/MacOS/Electron`
+永远匹配不到）。连锁后果：
+1. `is_workbuddy_running()` 恒 false → 切换前**跳过退出客户端**
+2. `quit_workbuddy()` 轮询第一拍就误判「已退出」立即返回——客户端其实还在优雅退出中（2~5s）
+3. Hub 抢在客户端死透前写 auth.info + 搬会话
+4. **垂死的客户端退出时把旧身份写回 auth.info**，覆盖 Hub 的写入；随后重启读回旧身份
+
+→ 登录态「看似切换成功」，账号没换、会话却搬走了。v0.7.21 的 401 登出、v0.7.22 的
+登记表收缩，都与这条竞态叠加放大。
+
+**改动**
+- 新增 `workbuddy_main_pids_macos()`：`lsof -t <二进制全路径>` 按 txt 段定位主进程
+  PID，不依赖 argv 形态
+- `is_workbuddy_running()`（macOS）：主 PID 为准，Helper 子进程（带全路径，pgrep 可
+  匹配）作兜底
+- `quit_workbuddy()`（macOS）：osascript 优雅退出 → 轮询 `kill -0` 确认主进程**死透**
+  → 兜底对精确 PID SIGTERM → SIGKILL → lsof 终验，仍存活则明确报错中止切换
+
+验证：cargo test 22 套件全过、clippy 0 警告；本机实测 pgrep 旧模式不命中而 lsof 命中。
+
+---
+
+## v0.7.22（2026-12-11）— 🚧 allAccounts 收缩止血（修复「账号列表越切越少」）
+
+**用户实测**：账号登记表从 10 个被砍到 2 个，且切不回去——「账号不会过去」。
+
+**根因**：官方客户端在强制登出（切进 RT 已吊销的号 → 401 → auth-loss-observer）
+等场景会把 auth.info 顶层 `allAccounts` **收缩到只剩当前号**。Hub 切换写回
+`switch_auth_to` 以这份被污染的实况为底合并——收缩随每次切换**持续传播**，
+且无处恢复（备份里最全也只有 5 个，10 账号版本已被覆盖）。
+
+**改动**
+- 新增 `collect_vault_accounts`：扫描 vault 全部账号快照，汇总 allAccounts 条目
+  （每快照的 account 段兜底），按 uid 去重、保留字段最全版本
+- `switch_auth_to` 写回前并入：**只增不删**——缺失的补回，已有的保留实况
+  （不覆盖更新的 lastLogin 等字段）
+- 签名加 `vault` 参数，写回时收缩自动止血
+
+**数据修复（已手工执行）**：从 53 份快照并集重建实况 allAccounts，9 个账号全部
+找回（备份至 workbuddy-desktop.info.bak-allaccounts-*）。
+
+验证：cargo test 全过、clippy 0 警告。
+
+---
+
 ## v0.7.21（2026-12-11）— 🚧 体检探测失败不再盲放行（修复「切换后对话全消失」）
 
 **用户实测**：切换「成功」，对话短暂出现，随即登录身份弹回原账号、对话列表清空。

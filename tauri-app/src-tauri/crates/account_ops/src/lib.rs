@@ -1339,7 +1339,7 @@ pub fn switch_account_full(
     if !src_auth.exists() {
         return Err("目标账号没有可用的登录态快照（auth.info 缺失），已中止切换。请先在官方客户端登录该账号，再点「保存当前登录态」".into());
     }
-    switch_auth_to(&src_auth, key)?;
+    switch_auth_to(vault, &src_auth, key)?;
 
     // 合并目标账号的登记表(entry_*.info)进当前 local_storage：让"当前账号身份"真正换成目标账号
     // （用它的积分/额度），同时保留其他账号的登记表条目（合并而非覆盖）。
@@ -2864,7 +2864,45 @@ fn clean_auth_sidecars(dir: Option<&Path>, _uid: &str) -> usize {
     removed
 }
 
-fn switch_auth_to(src_auth: &Path, uid: &str) -> Result<(), String> {
+/// v0.7.22：扫描 vault 全部账号快照，汇总登记表条目（allAccounts 条目 + 各快照的
+/// account 段兜底），按 uid 去重、保留字段最多的版本。用于切换写回时止血 allAccounts
+/// 收缩（官方强制登出会把登记表砍到只剩当前号，见 switch_auth_to 内注释）。
+fn collect_vault_accounts(vault: &Path) -> Vec<serde_json::Value> {
+    let mut best: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
+    let consider = |acc: &serde_json::Value, best: &mut std::collections::HashMap<String, serde_json::Value>| {
+        if let Some(u) = acc.get("uid").and_then(|x| x.as_str()) {
+            if u.is_empty() { return; }
+            let n = acc.as_object().map(|o| o.len()).unwrap_or(0);
+            let better = match best.get(u) {
+                None => true,
+                Some(cur) => n > cur.as_object().map(|o| o.len()).unwrap_or(0),
+            };
+            if better {
+                best.insert(u.to_string(), acc.clone());
+            }
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(vault) {
+        for e in rd.flatten() {
+            let f = e.path().join("snapshot").join("auth.info");
+            let Ok(s) = std::fs::read_to_string(&f) else { continue };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) else { continue };
+            if let Some(arr) = v.get("allAccounts").and_then(|x| x.as_array()) {
+                for a in arr {
+                    consider(a, &mut best);
+                }
+            }
+            if let Some(a) = v.get("account") {
+                if a.is_object() {
+                    consider(a, &mut best);
+                }
+            }
+        }
+    }
+    best.into_values().collect()
+}
+
+fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String> {
     let src_s = std::fs::read_to_string(src_auth).map_err(|e| format!("读取目标登录态失败: {e}"))?;
     let mut target: serde_json::Value =
         serde_json::from_str(&src_s).map_err(|e| format!("目标登录态 JSON 解析失败: {e}"))?;
@@ -2922,6 +2960,28 @@ fn switch_auth_to(src_auth: &Path, uid: &str) -> Result<(), String> {
     // 合并：按真实 uid 去重，目标账号用快照里的最新真实条目覆盖，其余账号原样保留
     all.retain(|x| x.get("uid").and_then(|u| u.as_str()) != Some(target_uid.as_str()));
     all.push(target_entry.clone());
+
+    // ===== v0.7.22：登记表收缩止血（实测事故：10 账号被官方收缩到 2 个）=====
+    // 官方客户端在强制登出（401 → auth-loss-observer）等场景会把 allAccounts 砍到只剩
+    // 当前号；Hub 写回时若只以这份被污染的实况为底（上方 `all`），收缩会随每次切换
+    // 持续传播且不可恢复。因此并入 vault 各账号快照里的登记表条目：按 uid 并集、
+    // **只增不删**（缺的补回；已有的保留实况版本，避免覆盖更新的 lastLogin 等字段）。
+    {
+        let have: std::collections::HashSet<String> = all.iter()
+            .filter_map(|x| x.get("uid").and_then(|u| u.as_str()).map(|s| s.to_string()))
+            .collect();
+        let mut restored = 0usize;
+        for va in collect_vault_accounts(vault) {
+            let vu = va.get("uid").and_then(|u| u.as_str()).unwrap_or("").to_string();
+            if !vu.is_empty() && !have.contains(&vu) {
+                all.push(va);
+                restored += 1;
+            }
+        }
+        if restored > 0 {
+            eprintln!("[account-hub] allAccounts 收缩止血：从 vault 补回 {restored} 个缺失账号条目");
+        }
+    }
 
     // 构造写回的登录态：以目标快照为骨架（含目标真实 token），仅 allAccounts 合并了其他账号
     let mut out = target.clone();
@@ -3240,10 +3300,38 @@ fn is_workbuddy_running_windows() -> bool {
     }
 }
 
+/// v0.7.23（macOS 专用）：按二进制路径精确定位 WorkBuddy 主进程 PID。
+/// 实测事故：主进程 argv[0] 是短名 "Electron"（不带全路径），`pgrep -f <全路径>`
+/// 永远匹配不到它 → 旧检测恒 false → 退出轮询第一时间误判"已退出"就返回，
+/// Hub 抢在客户端死透前写 auth.info，垂死的客户端退出时把旧身份写回覆盖
+/// →「账号没过去、对话过去了」的写回竞态。lsof 按 txt 段定位不依赖 argv 形态。
+#[cfg(target_os = "macos")]
+fn workbuddy_main_pids_macos() -> Vec<u32> {
+    Command::new("lsof")
+        .args(["-t", WB_EXE])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// WorkBuddy 是否正在运行（精确匹配主进程，排除 Hub 自身）
 pub fn is_workbuddy_running() -> bool {
     if cfg!(target_os = "macos") {
-        Command::new("pgrep").args(["-f", WB_EXE]).output().map(|o| o.status.success()).unwrap_or(false)
+        // v0.7.23：主进程 PID（lsof 按二进制路径）为准；Helper 子进程带全路径、
+        // pgrep 可匹配，作为主进程短暂不可见时的兜底（子进程随主进程存活）。
+        if !workbuddy_main_pids_macos().is_empty() {
+            return true;
+        }
+        Command::new("pgrep")
+            .args(["-f", "/Applications/WorkBuddy.app/Contents/Frameworks/"])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     } else if cfg!(target_os = "linux") {
         // Linux 专用检测函数被 #[cfg] 门控，逻辑同 Windows 分支的编译期包裹写法
         #[cfg(target_os = "linux")]
@@ -3265,18 +3353,42 @@ pub fn is_workbuddy_running() -> bool {
 /// Linux: 先 flatpak kill（SIGTERM）/ 原生 pkill -TERM，轮询等待；超时 pkill -KILL 兜底。
 pub fn quit_workbuddy() -> Result<(), String> {
     if cfg!(target_os = "macos") {
+        // v0.7.23 关键修复：先抓主进程 PID，轮询以 kill -0 确认**死透**再返回。
+        // 旧逻辑靠 pgrep -f 全路径判活，主进程 argv[0] 是短名 "Electron" 永远匹配不到，
+        // 第一轮轮询就误判"已退出"立即返回 → 客户端还在优雅退出中，Hub 抢写 auth.info，
+        // 垂死的客户端退出时又把旧身份写回覆盖 → 切换"成功"但账号没换（写回竞态）。
+        let mut pids = workbuddy_main_pids_macos();
         let _ = Command::new("osascript")
             .args(["-e", "tell application \"WorkBuddy\" to quit"])
             .output();
-        // 轮询等待完全退出（最多 ~10s）
+        // 轮询等待完全退出（最多 ~10s）：初始 PID 全部消失才算死透；
+        // 若初始就没抓到 PID（lsof 失败等），退回 is_workbuddy_running 判活
         for _ in 0..34 {
-            if !is_workbuddy_running() { return Ok(()); }
+            if pids.is_empty() {
+                if !is_workbuddy_running() { return Ok(()); }
+            } else {
+                let alive = pids.iter().any(|p| {
+                    Command::new("kill").args(["-0", &p.to_string()]).output()
+                        .map(|o| o.status.success()).unwrap_or(false)
+                });
+                if !alive { return Ok(()); }
+                // 每轮顺带刷新 PID 集合（覆盖 lsof 首查漏抓的情况）
+                pids = workbuddy_main_pids_macos();
+            }
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        // 兜底：只按精确路径杀 WorkBuddy 主进程，绝不模糊匹配 Hub
-        let _ = Command::new("pkill").args(["-f", WB_EXE]).output();
+        // 兜底：对精确 PID 依次 SIGTERM → SIGKILL（osascript 优雅退出已给过机会）
+        let alive: Vec<u32> = workbuddy_main_pids_macos();
+        for p in &alive {
+            let _ = Command::new("kill").args([&p.to_string()]).output();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let alive2 = workbuddy_main_pids_macos();
+        for p in &alive2 {
+            let _ = Command::new("kill").args(["-9", &p.to_string()]).output();
+        }
         std::thread::sleep(std::time::Duration::from_millis(800));
-        if !is_workbuddy_running() {
+        if workbuddy_main_pids_macos().is_empty() {
             Ok(())
         } else {
             Err("WorkBuddy 未能完全退出，已中止切换（请手动关闭后重试）".into())
