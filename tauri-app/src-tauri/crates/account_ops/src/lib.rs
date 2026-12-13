@@ -3040,6 +3040,25 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
 
     let s = serde_json::to_string_pretty(&out).map_err(|e| format!("序列化失败: {e}"))?;
     write_atomic(&af, &s).map_err(|e| format!("写入登录态失败: {e}"))?;
+
+    // v0.7.24：写后回读校验（开源同类工具共同结论：客户端升级/路径迁移会让
+    // 「写对文件」静默失效——写了客户端根本不读的路径，切换"报成功但没生效"）。
+    // 回读刚写入的文件确认目标 uid 真实落盘；信封字段不解密，只比对 account.uid。
+    {
+        let ok = std::fs::read_to_string(&af)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("account").and_then(|a| a.get("uid")).cloned())
+            .and_then(|u| u.as_str().map(|s| s.to_string()))
+            .map(|u| u == target_uid)
+            .unwrap_or(false);
+        if !ok {
+            return Err(format!(
+                "写后回读校验失败：{af:?} 中 account.uid 与目标 {target_uid} 不一致，\
+                 登录态可能被并发写入覆盖，已中止（可重试）"
+            ));
+        }
+    }
     Ok(())
 }
 

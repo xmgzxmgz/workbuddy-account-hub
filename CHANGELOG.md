@@ -12,6 +12,36 @@
 
 ---
 
+## v0.7.24（2026-12-13）— 🚧 适配 5.13+ 登录态新路径 ~/.workbuddy/auth/（「切换不生效」终极根因）
+
+**用户实测**：v0.7.22/v0.7.23 修复后切换仍不生效——客户端退出重启都正常执行了，
+身份还是原账号。
+
+**根因（本机铁证）**：客户端 5.13.1（2026-12-11 14:59 升级，`workbuddy-desktop.info.migrated`
+标记 + Crashpad mtime 同刻）把登录态**迁到 `~/.workbuddy/auth/workbuddy-desktop.info`**
+（accessToken 为 `$wbEncrypted` 信封）。Hub 的 `auth_candidates()` 只扫
+`CodeBuddyExtension/Data/Public/auth/` 与 `~/.workbuddy/X/auth/`（子目录一层），
+**独缺 `~/.workbuddy/auth/` 本身**——切换一直在写客户端根本不读的旧路径。
+与开源同类工具完全一致（workbuddy-switch-tidy v1.0.19：「旧路径只读不再写入，
+客户端只认新路径」；CC Switch issue #9649 同类栽坑）。
+
+**改动（对标 workbuddy-switch-tidy v1.0.20 方案）**
+- `auth_candidates()`（三平台）：显式加入 `~/.workbuddy/auth/workbuddy-desktop.info`
+  与海外版 `~/.workbuddy-ai/auth/...`；`scan_auth_candidates` 支持候选目录自身
+- `active_auth_file` 既有排序（精确名 > mtime）自动让新路径胜出，**零调用点改动**——
+  读、写、备份、续期、体检全部跟随
+- 信封写回管线已有（`was_sealed` → `seal_sensitive_fields`，at-rest 密钥已提取），
+  本版无需新写
+- 新增**写后回读校验**：写盘后回读 `account.uid` 与目标比对，不一致明确报错
+  （防"写对文件但被并发覆盖"静默失效）
+- `active_auth_file` 改为**新布局无条件优先**（存在即选，不再比 mtime）——切换工具写
+  旧路径、客户端启动写新路径，mtime 交替领先（本机实测 23 秒就翻转一次），按新旧
+  排序必然误判
+
+验证：cargo test 22 套件全过、clippy 0 警告；本机实测新路径命中。
+
+---
+
 ## v0.7.23（2026-12-13）— 🚧 macOS 写回竞态：切换「成功」但账号没换（实测根因）
 
 **用户实测**：切换完成、对话搬迁成功，但客户端显示的还是原账号——「对话过去了，账号没过去」。

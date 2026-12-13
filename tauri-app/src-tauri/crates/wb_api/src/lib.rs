@@ -101,6 +101,16 @@ fn scan_auth_candidates(root: impl AsRef<Path>) -> Vec<std::path::PathBuf> {
     let names = ["workbuddy-desktop.info", "Tencent-Cloud.coding-copilot.info"];
     let rels = ["Data/Public/auth", "auth", "Data/auth"];
     let mut out = Vec::new();
+    // v0.7.24：root 自身可能就是 auth 目录（如 ~/.workbuddy/auth 传入时需命中
+    // root/auth/<name> 之外，还要考虑调用方直接传 auth 目录本身的情况）
+    for n in &names {
+        for rel in &rels {
+            let p = root.as_ref().join(rel).join(n);
+            if p.exists() {
+                out.push(p);
+            }
+        }
+    }
     if let Ok(rd) = std::fs::read_dir(root.as_ref()) {
         for e in rd.flatten() {
             if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
@@ -155,6 +165,14 @@ pub fn auth_candidates() -> Vec<std::path::PathBuf> {
                 .join("workbuddy-desktop.info"),
         );
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy-ai")));
+        // v0.7.24：5.13+ 新布局——登录态迁到 ~\.workbuddy\auth\（workbuddy-switch-tidy
+        // v1.0.19 实测：旧路径只读不再写入，客户端只认新路径）。旧路径写入等于没写。
+        cands.push(
+            std::path::Path::new(&home)
+                .join(".workbuddy")
+                .join("auth")
+                .join("workbuddy-desktop.info"),
+        );
     } else if cfg!(target_os = "macos") {
         let asp = std::path::Path::new(&home)
             .join("Library")
@@ -178,6 +196,21 @@ pub fn auth_candidates() -> Vec<std::path::PathBuf> {
         // 主目录 .workbuddy（国内版）与 .workbuddy-ai（海外版）数据落在 home 下的情形
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy")));
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy-ai")));
+        // v0.7.24：5.13+ 新布局（本机 2026-12-11 14:59 升级 5.13.1 后实测：客户端只读写
+        // ~/.workbuddy/auth/workbuddy-desktop.info，并留有 .info.migrated 标记；旧路径
+        // CodeBuddyExtension/.../auth/ 只读不写）。海外版同理落 ~/.workbuddy-ai/auth/。
+        cands.push(
+            std::path::Path::new(&home)
+                .join(".workbuddy")
+                .join("auth")
+                .join("workbuddy-desktop.info"),
+        );
+        cands.push(
+            std::path::Path::new(&home)
+                .join(".workbuddy-ai")
+                .join("auth")
+                .join("workbuddy-desktop.info"),
+        );
     } else if cfg!(target_os = "linux") {
         // Linux 两种安装形态（登录态均为明文 JSON，同 Windows 旧版，无需 at-rest 密钥）：
         //  ① flatpak（com.tencent.WorkBuddy）：应用私有 XDG data 目录在
@@ -217,6 +250,19 @@ pub fn auth_candidates() -> Vec<std::path::PathBuf> {
         // 与其他平台一致：home 直下数据目录兜底扫描
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy")));
         cands.extend(scan_auth_candidates(std::path::Path::new(&home).join(".workbuddy-ai")));
+        // v0.7.24：5.13+ 新布局（登录态迁到 ~/.workbuddy/auth/，同 macOS/Windows）
+        cands.push(
+            std::path::Path::new(&home)
+                .join(".workbuddy")
+                .join("auth")
+                .join("workbuddy-desktop.info"),
+        );
+        cands.push(
+            std::path::Path::new(&home)
+                .join(".workbuddy-ai")
+                .join("auth")
+                .join("workbuddy-desktop.info"),
+        );
     }
     // 硬编码候选与目录扫描会重叠（同一文件被两种方式各命中一次），保序去重后再返回：
     // 重复项会让诊断面板出现幽灵条目，也会让 active_auth_file 的排序结果不可解释。
@@ -254,6 +300,48 @@ fn mtime_of(p: &std::path::Path) -> std::time::SystemTime {
 ///   2. 精确文件名 `workbuddy-desktop.info` 优先于任何轮转备份 / 其他产品登录态；
 ///   3. 同级之间取 mtime 最新（客户端每次登录/续签都会重写，mtime 最可靠）。
 pub fn active_auth_file() -> Option<std::path::PathBuf> {
+    // v0.7.24：5.13+ 迁移布局（~/.workbuddy/auth/）无条件优先。
+    // 不能靠 mtime——切换工具写旧路径、客户端启动写新路径，两者 mtime 交替领先，
+    // 谁最新完全取决于操作顺序（本机实测相差 23 秒就翻转一次）。客户端 5.13+ 只认
+    // 新路径（.info.migrated 标记），旧路径此时仅是历史遗留，新布局可用即选定。
+    let new_layout: Vec<(bool, std::time::SystemTime, std::path::PathBuf)> = auth_candidates()
+        .into_iter()
+        .filter(|p| {
+            p.parent()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .map(|n| n == "auth")
+                .unwrap_or(false)
+                && p.parent()
+                    .and_then(|d| d.parent())
+                    .and_then(|d| d.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(|n| n == ".workbuddy" || n == ".workbuddy-ai")
+                    .unwrap_or(false)
+        })
+        .filter(|p| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .map(|v| has_token_value(&v))
+                .unwrap_or(false)
+        })
+        .map(|p| {
+            let exact = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n == "workbuddy-desktop.info")
+                .unwrap_or(false);
+            (exact, mtime_of(&p), p)
+        })
+        .collect();
+    if let Some(best) = new_layout
+        .iter()
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+    {
+        return Some(best.2.clone());
+    }
+
     let mut usable: Vec<(bool, std::time::SystemTime, std::path::PathBuf)> = Vec::new();
     for p in auth_candidates() {
         let Ok(s) = std::fs::read_to_string(&p) else { continue; };
