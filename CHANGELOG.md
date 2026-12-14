@@ -12,6 +12,32 @@
 
 ---
 
+## v0.7.25（2026-12-14）— 🚧 Windows 三连修：整窗透视 / get_all 超时 / UI 冻结（#13 #14 #15）
+
+社区 @change979666 一次提交三个高质量 issue（均附代码级根因与本机验证 diff），全部采纳：
+
+**#13 整窗半透明透视底层窗口**：`sidebar` 窗口材质是 macOS 专属（NSVisualEffectView），
+Windows 上 `transparent:true` + 全透明 CSS → 整窗透视。修复：按 UA 给 `html` 加 `win`
+class，CSS 平台分支全部不透明化——**macOS 毛玻璃体验不变**（方向 A，贡献者实测补丁）。
+
+**#14 get_all 超时 + UI 冻结**：
+- `local_accounts` 目录统计加条目预算（`dir_size_capped` 1500），截断显示 `+`；
+  实测 Windows 重度机器 `~/.workbuddy` 25.7 万文件，无预算递归 >8s
+- `get_all` 改 `async + spawn_blocking`（同步命令在主线程执行会冻结整窗）
+- leveldb 错误体可能含非 UTF-8：`add_pinned_session` 的 get/put 漏保护点统一换
+  `leveldb_err_str`（#12 同坑不同位置）
+
+**#15 取钥无缓存 + 前端超时过短**：
+- `at_rest_key()` 加 `OnceLock` 进程内缓存——密钥是安装级机器密钥，进程内不变；
+  Windows 每次取钥 spawn 官方 exe（0.2~0.5s），14 账号机器 get_all 链路累积超 5s
+- 前端 `get_all` 超时 5000ms → 30000ms（已后台执行，不再冻结 UI）
+
+另：README 自编译说明补 cmake 前置依赖（Windows 本机构建踩坑反馈）。
+
+感谢 @change979666 🙌
+
+---
+
 ## v0.7.24（2026-12-13）— 🚧 适配 5.13+ 登录态新路径 ~/.workbuddy/auth/（「切换不生效」终极根因）
 
 **用户实测**：v0.7.22/v0.7.23 修复后切换仍不生效——客户端退出重启都正常执行了，

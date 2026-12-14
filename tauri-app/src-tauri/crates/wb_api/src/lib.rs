@@ -1040,10 +1040,20 @@ pub fn decrypt_envelope_fields(d: &mut Value) -> bool {
 ///
 /// 返回 Err 时调用方**不得**以明文回写加密登录态（会写坏登录态）。
 pub fn at_rest_key() -> Result<[u8; 32], String> {
-    if let Ok(k) = wb_enc::load_at_rest_key() {
-        return Ok(k);
+    // v0.7.25（issue #15）：密钥是安装级机器密钥（sha256(atRestSecretKey)），与本机所有账号
+    // 共用、进程生命周期内不变 → 进程内缓存。Windows 无密钥文件时每次取钥都要 spawn 官方
+    // exe（0.2~0.5s），get_all 链路多处解密各自触发，14 账号机器累积轻松超时。
+    static CACHE: std::sync::OnceLock<Result<[u8; 32], String>> = std::sync::OnceLock::new();
+    if let Some(cached) = CACHE.get() {
+        return cached.clone();
     }
-    at_rest_key_from_worker()
+    let k = if let Ok(k) = wb_enc::load_at_rest_key() {
+        Ok(k)
+    } else {
+        at_rest_key_from_worker()
+    };
+    let _ = CACHE.set(k.clone());
+    k
 }
 
 /// 无密钥文件时的取钥兜底（按平台分实现，避免 `#[cfg]` 块造成函数尾部类型不一致）。
@@ -2622,6 +2632,31 @@ fn app_bundle_path() -> Option<std::path::PathBuf> {
     }
 }
 
+/// v0.7.25（issue #14）：带条目预算的目录大小统计，超过 cap 个条目提前返回（complete=false）。
+/// 实测 Windows 重度机器 ~/.workbuddy 下单目录 25.7 万文件，无预算递归统计一次 >8s，
+/// 直接把同步 get_all 拖过前端超时线。
+fn dir_size_capped(p: &std::path::Path, cap: usize) -> (u64, bool) {
+    let mut total = 0u64;
+    let mut visited = 0usize;
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            visited += 1;
+            if visited > cap {
+                return (total, false);
+            }
+            let fp = e.path();
+            match fp.metadata() {
+                Ok(m) if m.is_dir() => stack.push(fp),
+                Ok(m) => total += m.len(),
+                Err(_) => {}
+            }
+        }
+    }
+    (total, true)
+}
+
 fn local_accounts(cur: &str) -> Value {
     let base = data_root();
     let mut accounts = Vec::new();
@@ -2629,13 +2664,21 @@ fn local_accounts(cur: &str) -> Value {
         for e in rd.flatten() {
             if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
             let name = e.file_name().to_string_lossy().into_owned();
-            let size = dir_size(&e.path());
+            let (size, complete) = dir_size_capped(&e.path(), 1500);
+            // 截断时 size 字符串追加 "+"（前端只展示字符串，JSON 结构不变）
+            let size_str = if complete {
+                du_human(size)
+            } else if size > 0 {
+                format!("{}+", du_human(size))
+            } else {
+                "…".to_string()
+            };
             let has_login = e.path().join("auth").join("workbuddy-desktop.info").exists()
                 || e.path().join("auth").join("Tencent-Cloud.coding-copilot.info").exists();
             let is_current = name == cur || (name == "Public" && !cur.is_empty());
             accounts.push(json!({
                 "name": name,
-                "size": du_human(size),
+                "size": size_str,
                 "sizeBytes": size,
                 "has_login": has_login,
                 "is_current": is_current,
@@ -2645,6 +2688,7 @@ fn local_accounts(cur: &str) -> Value {
     json!({ "dataRoot": base.to_string_lossy(), "accounts": accounts })
 }
 
+#[allow(dead_code)] // 保留递归版供小目录精确统计（当前无调用点，勿删）
 fn dir_size(p: &std::path::Path) -> u64 {
     let mut total = 0;
     if let Ok(rd) = std::fs::read_dir(p) {
@@ -2699,7 +2743,10 @@ fn app_env() -> Value {
             }
         }
         // Windows 暂未解析 exe 版本资源，保留平台/架构即可；不崩溃。
-        out["appSize"] = json!(du_human(dir_size(b)));
+        {
+        let (asz, ac) = dir_size_capped(b, 1500);
+        out["appSize"] = json!(if ac { du_human(asz) } else if asz > 0 { format!("{}+", du_human(asz)) } else { "…".to_string() });
+    }
     }
     out
 }

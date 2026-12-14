@@ -603,7 +603,19 @@
     }
     .notify-detail-head{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600;margin-bottom:8px;}
     .notify-detail-body{white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.7;color:#c6cfe4;overflow:auto;max-height:60vh;}
+      /* v0.7.25（issue #13）：Windows 无 NSVisualEffectView 材质垫底，全部不透明化 */
+    html.win body { background: var(--bg); }
+    html.win .main { background: #070a12; }
+    html.win { --sidebar: #1c1c1e; --panel: #252527; }
   </style>
+<script>
+    // v0.7.25（issue #13）：sidebar 材质是 macOS 专属（NSVisualEffectView），Windows 上
+    // 窗口 transparent:true 且 CSS 全透明 → 整窗透视底层窗口。按 UA 加平台 class，
+    // Windows 全部不透明化；macOS 毛玻璃体验不变。
+    if (/Windows NT/.test(navigator.userAgent)) {
+      document.documentElement.classList.add('win');
+    }
+  </script>
 </head>
 <body>
   <!-- 侧边栏 -->

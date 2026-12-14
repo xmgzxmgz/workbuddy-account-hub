@@ -3710,7 +3710,7 @@ pub fn add_pinned_session(uid: &str, sid: &str) -> Result<(), String> {
     let read_opts = ReadOptions::new();
     let existing: Option<Vec<u8>> = db
         .get(read_opts, BytesKey(key.clone().into_bytes()))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| leveldb_err_str(&e))?;  // v0.7.25：同 #12 坑，错误体可能非 UTF-8
     let value = existing.unwrap_or_default();
 
     // 幂等：sid 已在该置顶列表中则跳过（字节级子串匹配，避免重复插入）
@@ -3738,7 +3738,8 @@ pub fn add_pinned_session(uid: &str, sid: &str) -> Result<(), String> {
 
     let write_opts = WriteOptions::new();
     db.put(write_opts, BytesKey(key.into_bytes()), &new_bytes)
-        .map_err(|e| e.to_string())?;
+        // v0.7.25（issue #14）：leveldb 错误体可能含非 UTF-8，直接 to_string() 会 panic（#12 同坑）
+        .map_err(|e| leveldb_err_str(&e))?;
     Ok(())
 }
 

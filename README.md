@@ -80,7 +80,7 @@
 
 ## 📦 安装
 
-macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Windows 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（通常已预装）；Linux 需要 WebKitGTK 4.1（`libwebkit2gtk-4.1-dev`，主流发行版包管理器可装）。
+macOS 需要 Xcode Command Line Tools（`xcode-select --install`）；Windows 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（通常已预装）与 **cmake**（`leveldb-sys` 编译前置，`winget install Kitware.CMake` 后重开终端）；Linux 需要 WebKitGTK 4.1（`libwebkit2gtk-4.1-dev`，主流发行版包管理器可装）。
 
 ### 直接下载（推荐）
 

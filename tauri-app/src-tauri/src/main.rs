@@ -154,7 +154,10 @@ where F: FnOnce() -> Value + Send + 'static {
 }
 
 #[tauri::command]
-fn get_all() -> Value {
+async fn get_all() -> Value {
+    // v0.7.25（issue #14）：改 async + spawn_blocking。同步命令在主线程执行，
+    // 多账号机器上目录统计期间整个窗口冻结；与其他命令统一走 offload。
+    offload(move || {
     let mut v = api::get_all();
     // 侧边栏账号列表改为「登记表 + 当前账号」的完整枚举（不随当前登录态 allAccounts 收缩，
     // 避免切换后只剩目标账号、原账号消失在列表里无法切回）。
@@ -168,6 +171,7 @@ fn get_all() -> Value {
         o.insert("current_key".into(), serde_json::to_value(ops::current_account_key()).unwrap_or(Value::Null));
     }
     v
+    }).await
 }
 
 #[tauri::command]

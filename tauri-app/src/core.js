@@ -225,7 +225,8 @@ async function loadAll() {
     // get_all 现在只返回本地信息（昵称/UID/账号列表/环境/JWT），瞬时返回，
     // 不再被网络请求卡住 —— 这是「进软件加载不出昵称」的根因修复点。
     bootLog('启动加载：请求 get_all…');
-    const j = await invokeWithTimeout('get_all', {}, 5000);
+    // v0.7.25：Windows 多账号 + 信封解密下 get_all 可达 5s+（#15），30s 从容且不冻 UI（已 async+offload）
+    const j = await invokeWithTimeout('get_all', {}, 30000);
     bootLog('启动加载：get_all 返回 ' + (j && typeof j), 'ok');
     if (ro) ro.textContent = JSON.stringify(j, null, 2);
 
