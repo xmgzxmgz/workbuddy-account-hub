@@ -1258,7 +1258,7 @@ pub fn auth_probe() -> Value {
     } else {
         "linux"
     };
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = home_dir().to_string_lossy().into_owned();
     let mut probed = Vec::new();
     if cfg!(target_os = "windows") {
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -1269,6 +1269,13 @@ pub fn auth_probe() -> Value {
             .join("auth")
             .join("workbuddy-desktop.info");
         probed.push(json!({ "path": p.to_string_lossy(), "exists": p.exists() }));
+        // 5.13+ 客户端只读写 ~\.workbuddy\auth\（见 auth_candidates 同名分支）；
+        // 这里只探旧路径，会让修好之后的诊断面板看起来和修之前一样。
+        let np = home_dir()
+            .join(".workbuddy")
+            .join("auth")
+            .join("workbuddy-desktop.info");
+        probed.push(json!({ "path": np.to_string_lossy(), "exists": np.exists() }));
     } else if cfg!(target_os = "macos") {
         let asp = std::path::Path::new(&home)
             .join("Library")
