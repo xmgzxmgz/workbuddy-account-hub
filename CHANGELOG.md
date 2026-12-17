@@ -12,6 +12,28 @@
 
 ---
 
+## v0.7.26（2026-12-17）— 🚧 Windows 5.13+ 切换「假成功、客户端无反应」：GUI 进程缺 `$HOME` + 进程名不匹配
+
+Windows 10/11 上 5.13.1 + 0.7.25 实测：点切换后 Hub 报成功，但 WorkBuddy 不退出、不重启，
+账号仍是旧的。两个独立根因叠加：
+
+**根因 1：新路径 `~\.workbuddy\auth\` 在 GUI 进程下解析成相对路径**
+- `wb_api::auth_candidates()` 用 `$HOME` 拼 `~/.workbuddy/auth/workbuddy-desktop.info`，
+  但 Explorer 启动的桌面 GUI 进程通常**没有** `$HOME`（只有 `$USERPROFILE`）→ 候选变成
+  相对路径 `.workbuddy\auth\...` → 恒判不存在 → `active_auth_file()` 回退旧路径 →
+  切换写进客户端 5.13+ 已不再读的 `%LOCALAPPDATA%\CodeBuddyExtension\...\auth\`。
+- 修复：新增 `wb_api::home_dir()`（Windows 优先 `$USERPROFILE`、回退 `$HOME`），
+  `auth_candidates` / `wb_enc`（at-rest-key、keyblob）/ `models` 统一改用。
+
+**根因 2：进程检测/退出只认 `WorkBuddy.exe`，5.12+ 实际主进程是 `WorkBuddy-app.exe`**
+- 启动器 `WorkBuddy.exe` 拉起 `versions/<ver>/WorkBuddy-app.exe` 后自行退出，进程表里只有
+  `WorkBuddy-app.exe` → `is_workbuddy_running_windows()` 恒 false → 切换前不退出客户端、
+  切换后也不重启（`if was_running { launch_workbuddy() }` 不执行）→ 界面毫无反应。
+- `quit_workbuddy()` 的 `taskkill /IM WorkBuddy.exe /F` 同样杀不到任何进程。
+- 修复：进程枚举匹配 `WorkBuddy.exe` 与 `WorkBuddy-app.exe`；taskkill 两个映像名都执行。
+
+---
+
 ## v0.7.25（2026-12-14）— 🚧 Windows 三连修：整窗透视 / get_all 超时 / UI 冻结（#13 #14 #15）
 
 社区 @change979666 一次提交三个高质量 issue（均附代码级根因与本机验证 diff），全部采纳：

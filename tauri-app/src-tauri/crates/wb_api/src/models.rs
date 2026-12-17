@@ -26,8 +26,7 @@ pub fn models_path() -> PathBuf {
             return p.join("models.json");
         }
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".workbuddy").join("models.json")
+    crate::home_dir().join(".workbuddy").join("models.json")
 }
 
 /// 读 WorkBuddy 自定义模型列表（数组），apiKey 掩码后返回
@@ -305,8 +304,9 @@ pub fn official_list() -> Value {
 /// - Windows: %APPDATA%/WorkBuddy/app/session/Local Storage/leveldb 等
 pub fn current_model() -> Value {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(&home).join(".workbuddy").join("app").join("session"));
+    let home = crate::home_dir();
+    if !home.as_os_str().is_empty() {
+        dirs.push(home.join(".workbuddy").join("app").join("session"));
     }
     if cfg!(target_os = "windows") {
         for env in ["APPDATA", "LOCALAPPDATA"] {
