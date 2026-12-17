@@ -130,13 +130,29 @@ fn scan_auth_candidates(root: impl AsRef<Path>) -> Vec<std::path::PathBuf> {
     out
 }
 
+/// 用户主目录。Windows 桌面 GUI 进程（Explorer 启动）通常没有 `$HOME`，只设
+/// `$USERPROFILE`；若照搬 `$HOME` 会得到空串，`Path::new("").join(".workbuddy")`
+/// 变成相对路径「.workbuddy」（相对 Hub 进程的当前工作目录，而非用户目录），
+/// 导致 5.13+ 的 `~\.workbuddy\auth\workbuddy-desktop.info` 候选恒判不存在、
+/// 回退到客户端已不再读的旧路径 —— 切换写入"成功"但客户端毫无变化。
+pub fn home_dir() -> std::path::PathBuf {
+    if cfg!(target_os = "windows") {
+        std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+    } else {
+        std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default())
+    }
+}
+
 /// 定位本机登录态文件。
 /// macOS 下 WorkBuddy 的数据目录名可能是 `CodeBuddyExtension` 或 `WorkBuddy`
 /// （取决于打包时的 productName），也可能落在 `~/Library/Application Support` 或 `~/.workbuddy`，
 /// 故在硬编码候选之外追加一层目录扫描兜底，避免平台差异导致读不到登录态、积分等全部失效。
 pub fn auth_candidates() -> Vec<std::path::PathBuf> {
     let mut cands = Vec::new();
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = home_dir().to_string_lossy().into_owned();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
         std::path::Path::new(&home)
             .join("AppData")
@@ -1242,7 +1258,7 @@ pub fn auth_probe() -> Value {
     } else {
         "linux"
     };
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = home_dir().to_string_lossy().into_owned();
     let mut probed = Vec::new();
     if cfg!(target_os = "windows") {
         let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
@@ -1253,6 +1269,13 @@ pub fn auth_probe() -> Value {
             .join("auth")
             .join("workbuddy-desktop.info");
         probed.push(json!({ "path": p.to_string_lossy(), "exists": p.exists() }));
+        // 5.13+ 客户端只读写 ~\.workbuddy\auth\（见 auth_candidates 同名分支）；
+        // 这里只探旧路径，会让修好之后的诊断面板看起来和修之前一样。
+        let np = home_dir()
+            .join(".workbuddy")
+            .join("auth")
+            .join("workbuddy-desktop.info");
+        probed.push(json!({ "path": np.to_string_lossy(), "exists": np.exists() }));
     } else if cfg!(target_os = "macos") {
         let asp = std::path::Path::new(&home)
             .join("Library")

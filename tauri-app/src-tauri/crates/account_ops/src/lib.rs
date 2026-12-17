@@ -3288,8 +3288,10 @@ fn is_workbuddy_running_linux() -> bool {
 
 #[cfg(windows)]
 fn is_workbuddy_running_windows() -> bool {
-    // 使用 Windows 原生 ToolHelp32 API 枚举进程，精确匹配 WorkBuddy.exe。
-    // 这比 spawn tasklist 更可靠：不依赖子进程、不受控制台窗口/编码/PATH 影响，也不会弹窗。
+    // 使用 Windows 原生 ToolHelp32 API 枚举进程。
+    // 5.12+ 双层架构下实际运行的主进程是 versions/<ver>/WorkBuddy-app.exe
+    // （WorkBuddy.exe 只是启动器，拉起后即退出），只匹配 WorkBuddy.exe 会恒判
+    // 「未运行」→ 切换前不退出客户端、切换后不重启 → 客户端界面毫无反应。
     unsafe {
         let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
             Ok(h) => h,
@@ -3305,7 +3307,9 @@ fn is_workbuddy_running_windows() -> bool {
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
-                if name.eq_ignore_ascii_case("WorkBuddy.exe") {
+                if name.eq_ignore_ascii_case("WorkBuddy.exe")
+                    || name.eq_ignore_ascii_case("WorkBuddy-app.exe")
+                {
                     let _ = CloseHandle(snapshot);
                     return true;
                 }
@@ -3452,12 +3456,19 @@ pub fn quit_workbuddy() -> Result<(), String> {
             Err("WorkBuddy 未能完全退出，已中止切换（请手动关闭后重试）".into())
         }
     } else if cfg!(target_os = "windows") {
-        // 先强制结束 WorkBuddy 主进程
-        let mut c = Command::new("taskkill");
-        c.args(["/IM", "WorkBuddy.exe", "/F"]);
+        // 先强制结束 WorkBuddy 进程。5.12+ 实际主进程名为 WorkBuddy-app.exe
+        // （启动器 WorkBuddy.exe 已退场），只杀 WorkBuddy.exe 杀不到任何进程。
         #[cfg(windows)]
-        c.creation_flags(0x08000000);
-        let _ = c.output();
+        fn taskkill_workbuddy_images() {
+            for image in ["WorkBuddy.exe", "WorkBuddy-app.exe"] {
+                let mut c = Command::new("taskkill");
+                c.args(["/IM", image, "/F"]);
+                c.creation_flags(0x08000000);
+                let _ = c.output();
+            }
+        }
+        #[cfg(windows)]
+        taskkill_workbuddy_images();
         // ⚠️ 关键修复：taskkill /F 是异步的，WorkBuddy 可能仍未释放 workbuddy.db 锁。
         // 必须轮询等待其完全退出（最多 ~12s），否则紧随其后的会话迁移会撞上
         // "database is locked" 而中止，表现为「WB 被杀却不重启、会话不迁移」。
@@ -3466,11 +3477,8 @@ pub fn quit_workbuddy() -> Result<(), String> {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
         // 兜底再杀一次，再等 2s
-        let mut c2 = Command::new("taskkill");
-        c2.args(["/IM", "WorkBuddy.exe", "/F"]);
         #[cfg(windows)]
-        c2.creation_flags(0x08000000);
-        let _ = c2.output();
+        taskkill_workbuddy_images();
         std::thread::sleep(std::time::Duration::from_millis(2000));
         if !is_workbuddy_running() {
             Ok(())

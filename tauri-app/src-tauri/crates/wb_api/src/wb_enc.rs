@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 /// at-rest 密钥文件（内容 = bootstrap.atRestSecretKey 原始 base64 字符串）。
 pub fn key_file_path() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".workbuddy-account-hub").join("at-rest-key")
+    crate::home_dir().join(".workbuddy-account-hub").join("at-rest-key")
 }
 
 /// 读取并派生 AES 密钥（protector = SHA-256(utf8(secret 字符串))）。
@@ -51,7 +51,7 @@ pub fn load_at_rest_key() -> Result<[u8; 32], String> {
 
 /// 校验密钥是否匹配当前设备（与 ~/.workbuddy/keyblob 的 protectorKeyId 比对）。
 pub fn key_matches_device(key: &[u8; 32]) -> Option<bool> {
-    let kb = std::fs::read_to_string(PathBuf::from(std::env::var("HOME").ok()?).join(".workbuddy/keyblob")).ok()?;
+    let kb = std::fs::read_to_string(crate::home_dir().join(".workbuddy").join("keyblob")).ok()?;
     let v: Value = serde_json::from_str(&kb).ok()?;
     let want = v.get("slots")?.as_array()?.first()?.get("protectorKeyId")?.as_str()?.to_string();
     let got: String = Sha256::digest(key).iter().map(|b| format!("{b:02x}")).take(8).collect::<Vec<_>>().join("");
