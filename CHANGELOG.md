@@ -12,6 +12,30 @@
 
 ---
 
+## v0.7.27（2026-12-21）— 🚧 Windows 自定义安装位置：切换后客户端不重启（#17）
+
+社区 @findloner 报告并附补丁：WorkBuddy 5.13.2 装在非默认位置（如 `E:\Program\WorkBuddy`）时，
+点切换后登录态写入和会话跟随都正常，但客户端不回来。
+
+**根因**：`workbuddy_exe()` 在 Windows 上只查 `WORKBUDDY_EXE` 环境变量与三个固定路径
+（`%LOCALAPPDATA%\Programs\WorkBuddy`、`ProgramFiles`、`ProgramFiles(x86)`），自定义安装位置全部落空 →
+退回 `cmd /c start "WorkBuddy"` 走系统关联，什么也没启动；返回值被 `let _ =` 忽略，界面无提示。
+
+**修复**：
+- `workbuddy_exe()`：在固定路径之前，用 `wb_api::client_arch()["install_root"]` 推导启动器 ——
+  对 `<root>\versions` 做 `canonicalize`（跟随 junction 得到真实安装目录）再上跳一级并去掉 `\\?\` 前缀
+  （启动器不接受经由 junction 路径启动：约 2 秒静默退出、不派生 `WorkBuddy-app.exe`）。
+- `launch_workbuddy()`：`cmd /c start` 加上 `/D <启动器所在目录>`，与开始菜单快捷方式的工作目录一致。
+
+**另一处（同 issue 建议）**：5.12+ 每次切换都弹「写回未验证——确认切换？」，且自动重试分支写死
+`allowUnverifiedWrite: false`，重试会再撞一次。改为按客户端系列（`major.minor`）记住用户点过一次
+「仍要切换」——同系列不再询问，跨系列（5.13 → 5.14）重新确认；记忆只在前端 localStorage，清掉站点数据
+即恢复每次询问。
+
+感谢 @findloner 🙌
+
+---
+
 ## v0.7.26（2026-12-17）— 🚧 Windows 5.13+ 切换「假成功、客户端无反应」：GUI 进程缺 `$HOME` + 进程名不匹配
 
 Windows 10/11 上 5.13.1 + 0.7.25 实测：点切换后 Hub 报成功，但 WorkBuddy 不退出、不重启，

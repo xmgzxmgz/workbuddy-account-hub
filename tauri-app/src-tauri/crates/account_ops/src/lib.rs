@@ -3490,10 +3490,23 @@ pub fn quit_workbuddy() -> Result<(), String> {
     }
 }
 
+/// 解析成真实路径（跟随符号链接 / 目录联接），并去掉 Windows 的 `\\?\` 前缀
+/// （`cmd start` 不认 verbatim 路径）。解析失败时原样返回。
+fn real_path(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        // UNC 去掉前缀后语义会变（\\?\UNC\server\share → \\server\share），保持原样
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => resolved,
+    }
+}
+
 /// 启动 WorkBuddy（切换后由用户点击「重启」触发）
 /// 定位 WorkBuddy 主程序可执行文件（用于切换后启动）。
 /// - macOS:   /Applications/WorkBuddy.app/Contents/MacOS/Electron（精确匹配，避免误杀 Hub 自身）
-/// - Windows: %LOCALAPPDATA%/Programs/WorkBuddy/WorkBuddy.exe（本机实际安装位置），
+/// - Windows: WORKBUDDY_EXE 环境变量 → 已定位的安装根下的 WorkBuddy.exe（自定义安装位置）
+///   → %LOCALAPPDATA%/Programs/WorkBuddy/WorkBuddy.exe（本机实际安装位置），
 ///
 ///  候选回退到 ProgramFiles / ProgramFiles(x86) 下的 WorkBuddy/WorkBuddy.exe。
 pub fn workbuddy_exe() -> Option<PathBuf> {
@@ -3519,6 +3532,18 @@ pub fn workbuddy_exe() -> Option<PathBuf> {
             let p = PathBuf::from(p.trim());
             if !p.as_os_str().is_empty() && p.exists() {
                 return Some(p);
+            }
+        }
+        // 自定义安装位置（如 D:\Program\WorkBuddy）：从已定位的安装根推导启动器。
+        // 安装根可能来自目录联接（junction）映射，而启动器不接受经由联接路径启动
+        // （实测约 2 秒静默退出、不派生 app.exe）——所以取 versions 目录的真实路径再上跳一级。
+        if let Some(root) = wb_api::client_arch().get("install_root").and_then(|v| v.as_str()) {
+            let real_root = real_path(&PathBuf::from(root).join("versions"));
+            if let Some(dir) = real_root.parent() {
+                let launcher = dir.join("WorkBuddy.exe");
+                if launcher.is_file() {
+                    return Some(launcher);
+                }
             }
         }
         let local = PathBuf::from(
@@ -3579,14 +3604,21 @@ pub fn launch_workbuddy() -> Result<(), String> {
         // 真正把 WB 放到独立进程树里，不受本进程退出影响）；找不到路径时退回
         // `cmd /c start WorkBuddy` 走系统关联。
         if let Some(exe) = workbuddy_exe() {
-            let exe_str = exe.to_string_lossy().to_string();
+            let exe_str = exe.to_string_lossy().into_owned();
+            // 工作目录与开始菜单快捷方式一致（启动器按自身所在目录定位安装根）
+            let dir = exe.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut args: Vec<String> = vec!["/c".into(), "start".into(), String::new()];
+            if !dir.is_empty() {
+                args.extend(["/D".into(), dir]);
+            }
+            args.push(exe_str);
             let mut c = Command::new("cmd");
-            c.args(["/c", "start", "", &exe_str]);
+            c.args(&args);
             #[cfg(windows)]
             c.creation_flags(0x08000000);
             c.spawn()
                 .map(|_| ())
-                .map_err(|e| format!("启动 WorkBuddy 失败（{}）: {}", exe_str, e))
+                .map_err(|e| format!("启动 WorkBuddy 失败（{}）: {}", args.last().unwrap(), e))
         } else {
             // 兜底：靠系统关联 / PATH 启动
             let mut c = Command::new("cmd");
