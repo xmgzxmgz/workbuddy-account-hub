@@ -553,6 +553,38 @@ function renderMemory(body) {
 // ===== 账号切换 =====
 // 切换中的账号，防止重复点击（切换较慢，重复点会叠加 IPC）
 let switchingUid = null;
+// ===== 5.12+ 写回确认的「记住选择」====
+// 上游每次切换都弹 UNVERIFIED_WRITE 确认。这里按客户端系列（major.minor，如 5.13）记住
+// 用户点过「仍要切换」——同一系列内不再询问；跨系列（5.13 → 5.14）重新确认一次。
+// 记忆只在前端 localStorage，清掉站点数据即恢复每次询问。
+const UNVERIFIED_ACK_KEY = 'wb_hub_unverified_write_ack';
+function unverifiedAckFamily(ver) {
+  const p = String(ver || '').split('.');
+  return p.length >= 2 ? p[0] + '.' + p[1] : String(ver || '');
+}
+function unverifiedAcked(ver) {
+  try { return !!((JSON.parse(localStorage.getItem(UNVERIFIED_ACK_KEY)) || {})[unverifiedAckFamily(ver)]); } catch { return false; }
+}
+function rememberUnverifiedAck(ver) {
+  try {
+    const m = JSON.parse(localStorage.getItem(UNVERIFIED_ACK_KEY)) || {};
+    m[unverifiedAckFamily(ver)] = new Date().toISOString();
+    localStorage.setItem(UNVERIFIED_ACK_KEY, JSON.stringify(m));
+  } catch {}
+}
+// 先按「不允许未验证写回」调用；后端在动任何东西之前就会抛 UNVERIFIED_WRITE（switch_account_full
+// 的安全阀第二层，位于 guard_target / quit_workbuddy 之前），这次失败没有副作用。
+// 已确认过的系列直接带 allow 重试；没确认过的原样抛出，交给调用处弹框。
+async function invokeSwitch(uid, migrate) {
+  try {
+    return await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: migrate });
+  } catch (e) {
+    const msg = String(e);
+    if (!msg.startsWith('UNVERIFIED_WRITE:') || !unverifiedAcked(msg.split(':')[1].split('|')[0])) throw e;
+    return await invoke('switch_account', { uid, allowUnverifiedWrite: true, migrateSessions: migrate });
+  }
+}
+
 async function switchTo(uid) {
   // 一键切换：切换前自动备份当前账号（含 workbuddy.db 会话库）→ 写入目标登录态（真实 token + 真实 uid）
   // → 把源账号在 workbuddy.db 里的会话/自动化归属搬迁到目标账号名下（"搬"语义，用户核心诉求）
@@ -574,7 +606,7 @@ async function switchTo(uid) {
     try {
       // v0.7.5 修：此前漏传 migrateSessions → 后端 unwrap_or(false) 恒为 false，
       // v0.7.1 的"会话跟随默认开启"实际从未生效（用户报"会话不跟着走"）。
-      r = await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: migrate });
+      r = await invokeSwitch(uid, migrate);
     } catch (e) {
       const msg = String(e);
       // v0.7.6：切换前体检（借鉴 Manager 的 account_risk_events 熔断设计）
@@ -600,8 +632,9 @@ async function switchTo(uid) {
       if (msg.startsWith('UNVERIFIED_WRITE:')) {
         const ver = msg.split(':')[1].split('|')[0];
         const detail = msg.split('|').slice(1).join('|');
-        const ok = await confirmModal(detail, `5.12+ 写回未验证（${ver}）——确认切换？`, '仍要切换');
+        const ok = await confirmModal(detail, `5.12+ 写回未验证（${ver}）——确认切换？`, `仍要切换（${unverifiedAckFamily(ver)}.x 系列不再提示）`);
         if (!ok) { switchingUid = null; try { showAccountList(accountsCache, (window.__login || {}).uid); } catch (e2) {} return; }
+        rememberUnverifiedAck(ver);
         r = await invoke('switch_account', { uid, allowUnverifiedWrite: true, migrateSessions: migrate });
       } else { throw e; }
     }
@@ -621,7 +654,7 @@ async function switchTo(uid) {
       toast('WorkBuddy 尚未退出，3 秒后自动重试…');
       try {
         await new Promise(r => setTimeout(r, 3000));
-        const retry = await invoke('switch_account', { uid, allowUnverifiedWrite: false, migrateSessions: !!toolsCfg().migrateSessions });
+        const retry = await invokeSwitch(uid, !!toolsCfg().migrateSessions);
         window.__switchRetried = false;
         if (retry) {
           toast('已切换到 ' + shortUid(retry.uid) + ' ✅（自动重试成功）', 'ok');
