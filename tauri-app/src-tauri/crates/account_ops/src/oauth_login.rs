@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 struct OAuthSession {
+    expected: Option<String>,
     cn: bool,
     state: String,
     expires_at_ms: i64,
@@ -30,6 +31,10 @@ fn sessions() -> &'static Mutex<HashMap<String, OAuthSession>> {
 
 /// 发起扫码登录：向官方申请 state，返回登录 id 与二维码内容。
 pub fn oauth_login_start(cn: bool) -> Result<Value, String> {
+    oauth_start_for(cn, None)
+}
+
+pub fn oauth_start_for(cn: bool, expected: Option<String>) -> Result<Value, String> {
     let st = wb_api::oauth::oauth_start_state(cn)?;
     let state = st["state"].as_str().unwrap_or("").to_string();
     let auth_url = st["authUrl"].as_str().unwrap_or("").to_string();
@@ -44,6 +49,7 @@ pub fn oauth_login_start(cn: bool) -> Result<Value, String> {
         .insert(
             login_id.clone(),
             OAuthSession {
+                expected,
                 cn,
                 state,
                 expires_at_ms,
@@ -116,18 +122,28 @@ pub fn oauth_login_poll(login_id: &str) -> Value {
         return json!({ "done": true, "error": msg });
     }
 
+    // Check cancellation and the full identity immediately before committing.
+    let mut guard = sessions().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(session) = guard.get_mut(login_id) else {
+        return json!({"done":true,"error":"已取消"});
+    };
+    if session.done || now_ms() as i64 > session.expires_at_ms {
+        return json!({"done":true,"error":"登录请求已结束"});
+    }
+    session.done = true;
+    let Some(key) = checked_key(&profile, session.expected.as_deref()) else {
+        return json!({"done":true,"mismatch":true});
+    };
     let vault = vault_dir();
     let added = match save_oauth_snapshot(&vault, &uid, &profile, &data, &domain, cn) {
         Ok(a) => a,
         Err(e) => {
-            let mut g = sessions().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(s) = g.get_mut(login_id) {
-                s.done = true;
-                s.error = Some(e.clone());
-            }
+            session.error = Some(e.clone());
             return json!({ "done": true, "error": e });
         }
     };
+    // A newly authenticated identity must not inherit an old denial/cooldown.
+    record_probe(&vault, &key, &json!({"state":"ok","http_status":200}));
     let nickname = profile
         .get("nickname")
         .and_then(|n| n.as_str())
@@ -153,16 +169,10 @@ pub fn oauth_login_poll(login_id: &str) -> Value {
         "uid": uid,
         "nickname": nickname,
         "phoneNumber": phone,
-        "key": uid,
+        "key": key,
         "added": added,
     });
-    {
-        let mut g = sessions().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = g.get_mut(login_id) {
-            s.done = true;
-            s.result = Some(result.clone());
-        }
-    }
+    session.result = Some(result.clone());
     json!({ "done": true, "result": result })
 }
 
@@ -189,6 +199,16 @@ fn oauth_ts(v: Option<&Value>) -> Option<i64> {
 }
 
 /// 把扫码得到的凭据写成 vault 快照（合并 allAccounts，归一 lastLogin / displayName）。
+fn checked_key(profile: &Value, expected: Option<&str>) -> Option<String> {
+    let uid = profile["uid"].as_str()?;
+    if uid.trim().is_empty() || uid.contains('@') || uid != uid.trim() { return None; }
+    if !profile["enterpriseId"].is_null() && !profile["enterpriseId"].is_string() { return None; }
+    let key = key_of_account(profile)?;
+    if key.contains(['/', '\\', '\0', ':']) || matches!(key.as_str(), "." | "..")
+        || expected.is_some_and(|k| k != key) { return None; }
+    Some(key)
+}
+
 /// 返回 true = 新账号（此前无快照目录），false = 更新已有账号。
 fn save_oauth_snapshot(
     vault: &Path,
@@ -198,7 +218,8 @@ fn save_oauth_snapshot(
     domain: &str,
     _cn: bool,
 ) -> Result<bool, String> {
-    let dir = vault.join(uid).join("snapshot");
+    let key = checked_key(profile, None).ok_or("无效账户")?;
+    let dir = vault.join(&key).join("snapshot");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建快照目录失败: {e}"))?;
     let path = dir.join("auth.info");
     let existed = path.exists();
@@ -261,11 +282,11 @@ fn save_oauth_snapshot(
 
     // allAccounts：vault 全部快照的并集 + 新账号
     let mut all = collect_vault_accounts(vault);
-    all.retain(|a| a.get("uid").and_then(|x| x.as_str()) != Some(uid));
+    all.retain(|a| key_of_account(a).as_ref() != Some(&key));
     all.push(account.clone());
     for a in all.iter_mut() {
+        let is_target = key_of_account(a).as_ref() == Some(&key);
         if let Some(o) = a.as_object_mut() {
-            let is_target = o.get("uid").and_then(|x| x.as_str()) == Some(uid);
             o.insert("lastLogin".into(), json!(is_target));
             let ok = matches!(
                 o.get("displayName"),
@@ -288,13 +309,26 @@ fn save_oauth_snapshot(
     }
 
     // 保留原有快照里的其它顶层字段（如有）
-    let doc = json!({
+    let mut doc = json!({
         "account": account,
         "accounts": [account],
         "allAccounts": all,
         "auth": auth,
     });
+    if existed {
+        let old: Value = serde_json::from_slice(&std::fs::read(&path).map_err(|_| "旧快照不可读")?)
+            .map_err(|_| "旧快照格式不正确")?;
+        let sealed = old["auth"]["accessToken"].is_object() || old["auth"]["refreshToken"].is_object();
+        if sealed && (!wb_api::at_rest_seal_ready() || !wb_api::seal_sensitive_fields(&mut doc).1.is_empty()) {
+            return Err("无法保持原登录快照的加密格式，未覆盖".into());
+        }
+    }
     let s = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    if existed {
+        let history = vault.join(&key).join("history").join(now_ms().to_string());
+        std::fs::create_dir_all(&history).map_err(|_| "无法建立备份目录")?;
+        std::fs::copy(&path, history.join("auth.info")).map_err(|_| "无法备份旧快照")?;
+    }
     write_atomic(&path, &s).map_err(|e| format!("写入快照失败: {e}"))?;
     Ok(!existed)
 }
@@ -354,6 +388,14 @@ mod tests {
         let added2 = save_oauth_snapshot(&vault, "u-new", &profile, &token, "www.workbuddy.cn", true)
             .unwrap();
         assert!(!added2);
+        let org = json!({"uid":"u-new","enterpriseId":"org"});
+        assert_eq!(checked_key(&org, Some("u-new")), None);
+        assert_eq!(checked_key(&profile, Some("u-new@org")), None);
+        assert_eq!(checked_key(&org, Some("u-new@org")).as_deref(), Some("u-new@org"));
+        assert_eq!(checked_key(&json!({"uid":"../bad"}),None),None);
+        assert!(save_oauth_snapshot(&vault,"u-new",&org,&token,"www.workbuddy.cn",true).unwrap());
+        assert!(vault.join("u-new@org/snapshot/auth.info").is_file());
+        assert!(vault.join("u-new/history").read_dir().unwrap().next().is_some());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

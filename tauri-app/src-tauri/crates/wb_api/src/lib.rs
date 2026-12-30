@@ -1995,15 +1995,15 @@ pub fn do_checkin() -> Value {
 // 用别名数组回退取值；同 (package_code+到期) 合并为一个赠送包；limitNum===-1 标记不限量。
 
 /// 从对象按别名数组取第一个数值（兼容 Number 或字符串数字）
-fn first_num(obj: &Value, keys: &[&str]) -> f64 {
+fn first_num(obj: &Value, keys: &[&str]) -> Option<f64> {
     for k in keys {
         match obj.get(k) {
-            Some(Value::Number(n)) => { if let Some(f) = n.as_f64() { return f; } }
-            Some(Value::String(s)) => { if let Ok(f) = s.parse::<f64>() { return f; } }
+            Some(Value::Number(n)) => { if let Some(f) = n.as_f64() { return Some(f); } }
+            Some(Value::String(s)) => { if let Ok(f) = s.trim().parse::<f64>() { if f.is_finite() { return Some(f); } } }
             _ => {}
         }
     }
-    0.0
+    None
 }
 /// 从对象按别名数组取第一个字符串
 fn first_str<'a>(obj: &'a Value, keys: &[&str]) -> Option<&'a str> {
@@ -2094,7 +2094,7 @@ pub fn parse_user_resource(raw: &Value) -> Value {
         .or_else(|| data.and_then(|d| d.get("Response")).and_then(|r| r.get("Data")).and_then(|d| d.get("Accounts")).and_then(|a| a.as_array()))
     {
         Some(a) => a,
-        None => return json!({ "packages": [], "giftRemain": 0.0, "trialRemain": 0.0, "grandRemain": 0.0, "empty": true }),
+        None => return json!({ "packages": [], "giftRemain": null, "trialRemain": null, "grandRemain": null, "empty": true }),
     };
     let remain_k = ["CapacityRemainPrecise", "CapacityRemain", "Remain", "SlicePeriodCapacityRemain", "CapacityRemainPrecise2"];
     let used_k = ["CapacityUsedPrecise", "CapacityUsed", "Used", "SlicePeriodCapacityUsed"];
@@ -2107,8 +2107,8 @@ pub fn parse_user_resource(raw: &Value) -> Value {
     let mut raw_pkgs: Vec<Value> = Vec::new();
     for a in accounts {
         let remain = first_num(a, &remain_k);
-        let used = first_num(a, &used_k);
-        let size = first_num(a, &size_k);
+        let used = first_num(a, &used_k).unwrap_or_default();
+        let size = first_num(a, &size_k).unwrap_or_default();
         let name = first_str(a, &name_k).unwrap_or("—").to_string();
         let rid = first_str(a, &rid_k).unwrap_or("").to_string();
         let code = first_str(a, &code_k).unwrap_or("").to_string();
@@ -2130,7 +2130,7 @@ pub fn parse_user_resource(raw: &Value) -> Value {
         if let Some(existing) = merged.iter_mut().find(|m| {
             format!("{}|{}", m["package_code"].as_str().unwrap_or(""), m["deduction_end"].as_str().unwrap_or("")) == key
         }) {
-            existing["remain"] = json!(existing["remain"].as_f64().unwrap_or(0.0) + p["remain"].as_f64().unwrap_or(0.0));
+            existing["remain"] = json!(existing["remain"].as_f64().zip(p["remain"].as_f64()).map(|(a,b)| a+b));
             existing["used"] = json!(existing["used"].as_f64().unwrap_or(0.0) + p["used"].as_f64().unwrap_or(0.0));
             existing["size"] = json!(existing["size"].as_f64().unwrap_or(0.0) + p["size"].as_f64().unwrap_or(0.0));
         } else {
@@ -2140,11 +2140,11 @@ pub fn parse_user_resource(raw: &Value) -> Value {
     let sum = |arr: &[Value], k: &str| arr.iter().filter_map(|x| x[k].as_f64()).sum::<f64>();
     let gift: Vec<&Value> = merged.iter().filter(|p| !p["trial"].as_bool().unwrap_or(false)).collect();
     let trial: Vec<&Value> = merged.iter().filter(|p| p["trial"].as_bool().unwrap_or(false)).collect();
-    let gift_remain = gift.iter().map(|p| p["remain"].as_f64().unwrap_or(0.0)).sum::<f64>();
+    let gift_remain = gift.iter().map(|p| p["remain"].as_f64()).sum::<Option<f64>>();
     let gift_used = gift.iter().map(|p| p["used"].as_f64().unwrap_or(0.0)).sum::<f64>();
     let gift_size = gift.iter().map(|p| p["size"].as_f64().unwrap_or(0.0)).sum::<f64>();
-    let trial_remain = trial.iter().map(|p| p["remain"].as_f64().unwrap_or(0.0)).sum::<f64>();
-    let grand_remain = sum(&merged, "remain");
+    let trial_remain = trial.iter().map(|p| p["remain"].as_f64()).sum::<Option<f64>>();
+    let grand_remain = (!merged.is_empty()).then(|| merged.iter().map(|p| p["remain"].as_f64()).sum::<Option<f64>>()).flatten();
     let grand_used = sum(&merged, "used");
     let grand_size = sum(&merged, "size");
     let has_unlimited = merged.iter().any(|p| p["is_unlimited"].as_bool().unwrap_or(false));
@@ -2182,18 +2182,29 @@ pub fn get_quota() -> Value {
 ///
 ///  `permission_denied: true` 并附清晰说明，而非吓人的原始 403。
 pub fn get_quota_as(login: &LoginInfo) -> Value {
+    let mut result = query_quota(login);
+    if result["permission_denied"] == true {
+        if let Some(cache) = read_quota_cache(&login.uid) {
+            result["cached"] = json!(true);
+            result["offline"] = json!(true);
+            result["parsed"] = cache["parsed"].clone();
+            result["body"] = cache["body"].clone();
+        }
+    }
+    result
+}
+
+fn query_quota(login: &LoginInfo) -> Value {
     // 当日切片窗口（免费包筛选用，官网 buildSlicePeriodRange 同口径：本地当日 00:00:00 ~ 23:59:59）
     let now = chrono::Local::now();
     let start = now.date_naive().and_hms_opt(0, 0, 0).unwrap_or(now.naive_local()).format("%Y-%m-%d %H:%M:%S").to_string();
     let end = now.date_naive().and_hms_opt(23, 59, 59).unwrap_or(now.naive_local()).format("%Y-%m-%d %H:%M:%S").to_string();
 
     let mut accounts: Vec<Value> = Vec::new();
-    let mut permission_denied = false;
-    let mut token_expired = false;
 
     // 1) summary（聚合，无业务参数）
     if let Err(e) = fetch_accounts(login, &format!("{}{}/get-user-resource-summary", api_base(login), BILLING_METER), "{}", &mut accounts) {
-        if is_permission_err(&e) { permission_denied = true; } else if is_token_expired(&e) { token_expired = true; }
+        return quota_failure(&e);
     }
     // 2) paid-packages
     let paid_body = json!({
@@ -2204,7 +2215,7 @@ pub fn get_quota_as(login: &LoginInfo) -> Value {
         "IsDisplayTotalInfo": true
     }).to_string();
     if let Err(e) = fetch_accounts(login, &format!("{}{}/get-user-resource-paid-packages", api_base(login), BILLING_METER), &paid_body, &mut accounts) {
-        if is_permission_err(&e) { permission_denied = true; } else if is_token_expired(&e) { token_expired = true; }
+        return quota_failure(&e);
     }
     // 3) free-packages
     let free_body = json!({
@@ -2216,35 +2227,14 @@ pub fn get_quota_as(login: &LoginInfo) -> Value {
         "IsDisplayTotalInfo": true
     }).to_string();
     if let Err(e) = fetch_accounts(login, &format!("{}{}/get-user-resource-free-packages", api_base(login), BILLING_METER), &free_body, &mut accounts) {
-        if is_permission_err(&e) { permission_denied = true; } else if is_token_expired(&e) { token_expired = true; }
-    }
-
-    if token_expired {
-        return json!({ "error": "登录身份过期，请重新登录 WorkBuddy 客户端后重试" });
-    }
-
-    if permission_denied {
-        // 离线回退：权限被拒但有历史缓存时仍展示上次数据（标注 cached）
-        if let Some(c) = read_quota_cache(&login.uid) {
-            return json!({
-                "status": c.get("status").and_then(|x| x.as_u64()).unwrap_or(0),
-                "body": c.get("body").cloned().unwrap_or(Value::Null),
-                "parsed": c.get("parsed").cloned().unwrap_or(Value::Null),
-                "login": { "uid": login.uid, "file": login.file, "token": mask(&login.token, 8) },
-                "cached": true, "offline": true,
-                "permission_denied": true
-            });
-        }
-        return json!({
-            "permission_denied": true,
-            "permission_msg": "该账号计费额度读取仍被官方网关拒绝（已附加浏览器 UA 仍 403/10085，可能为账号权限或网关风控限制）。签到与宠物能量不受影响。",
-            "login": { "uid": login.uid, "file": login.file, "token": mask(&login.token, 8) }
-        });
+        return quota_failure(&e);
     }
 
     let merged_body = json!({ "data": { "Accounts": accounts } });
     let parsed = parse_user_resource(&merged_body);
-    write_quota_cache(&login.uid, &parsed, &merged_body);
+    if parsed["grandRemain"].is_number() || parsed["hasUnlimited"] == true {
+        write_quota_cache(&login.uid, &parsed, &merged_body);
+    }
     json!({
         "status": 200,
         "body": merged_body,
@@ -2253,17 +2243,64 @@ pub fn get_quota_as(login: &LoginInfo) -> Value {
     })
 }
 
-/// 拉取某计费接口返回的 Accounts 并合并进 accs；鉴权/权限类错误返回 Err（供上层判定 permission_denied）
-fn fetch_accounts(login: &LoginInfo, path: &str, body: &str, accs: &mut Vec<Value>) -> Result<(), String> {
-    match call_api_as(login, path, "POST", body) {
-        Ok(v) => {
-            if let Some(arr) = v.get("body").and_then(|b| b.get("data")).and_then(|d| d.get("Accounts")).and_then(|a| a.as_array()) {
-                accs.extend(arr.iter().cloned());
-            }
-            Ok(())
-        }
-        Err(e) => Err(e),
+pub fn enterprise_balance(response: &Value) -> Value {
+    if let Some(e) = response["error"].as_str() { return quota_failure(e); }
+    let credit = &response["body"]["data"]["credit"];
+    if let Err(e) = billing_status(response) { return quota_failure(&e); }
+    if !(credit.is_number() || credit.as_str().is_some_and(|s| s.trim().parse::<f64>().is_ok_and(f64::is_finite))) {
+        return quota_failure("未取得企业信用");
     }
+    json!({"status":200,"credit":credit})
+}
+
+fn quota_failure(e: &str) -> Value {
+    if is_token_expired(e) { json!({"error":"登录身份过期，请重新登录","kind":"session_dead"}) }
+    else if is_permission_err(e) { json!({"permission_denied":true,"permission_msg":"无读取权限"}) }
+    else if e.contains("429") { json!({"error":"HTTP 429","kind":"rate_limited"}) }
+    else { json!({"error":"计费查询未完成","kind":"unavailable"}) }
+}
+
+fn billing_status(v: &Value) -> Result<(),String> {
+    let code = &v["body"]["code"];
+    let n = code.as_i64().or_else(|| code.as_str()?.parse().ok());
+    if v["status"] != 200 || (!code.is_null() && !matches!(n, Some(0 | 200))) {
+        return Err(format!("HTTP {} code {}",v["status"],n.unwrap_or(-1)));
+    }
+    Ok(())
+}
+
+fn append_accounts(v: &Value, summary: bool, accs: &mut Vec<Value>) -> Result<(),String> {
+    billing_status(v)?;
+    if let Some(rows) = v.pointer("/body/data/Accounts").or_else(|| v.pointer("/body/data/Response/Data/Accounts")).and_then(Value::as_array) {
+        accs.extend(rows.iter().cloned());
+    } else if !summary {
+        return Err("缺少计费包数据".into());
+    }
+    Ok(())
+}
+
+fn fetch_accounts(login: &LoginInfo, path: &str, body: &str, accs: &mut Vec<Value>) -> Result<(), String> {
+    let v = call_api_as(login,path,"POST",body)?;
+    append_accounts(&v, path.ends_with("-summary"), accs)
+}
+
+#[test]
+fn billing_failures_are_not_zero() {
+    for err in ["401", "登录身份过期，请重新登录 WorkBuddy 客户端"] {
+        assert_eq!(quota_failure(err)["kind"],"session_dead");
+        assert_eq!(enterprise_balance(&json!({"error":err}))["kind"],"session_dead");
+    }
+    assert_eq!(quota_failure("HTTP 403")["permission_denied"],true);
+    assert_eq!(quota_failure("HTTP 429")["kind"],"rate_limited");
+    let mut rows = vec![];
+    assert!(append_accounts(&json!({"status":200,"body":{"code":0}}), false, &mut rows).is_err());
+    assert!(append_accounts(&json!({"status":200,"body":{"code":10085}}), true, &mut rows).is_err());
+    append_accounts(&json!({"status":200,"body":{"data":{"Response":{"Data":{"Accounts":[{"Remain":0}]}}}}}),false,&mut rows).unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(enterprise_balance(&json!({"status":200,"body":{"data":{"credit":0}}}))["credit"],0);
+    let parsed = parse_user_resource(&json!({"data":{"Accounts":[{"Remain":0},{}]}}));
+    assert!(parsed["packages"][0]["remain"].is_null());
+    assert!(parsed["grandRemain"].is_null());
 }
 
 /// 是否为计费资源接口的权限限制错误（code:10085 / HTTP 403 / 10085「请求不合法」）

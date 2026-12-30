@@ -355,9 +355,9 @@ async fn check_update() -> Value {
 
 /// 发起扫码登录：返回 loginId + 二维码内容（官方 authUrl，前端渲染成二维码）。
 #[tauri::command]
-async fn oauth_login_start(cn: Option<bool>) -> Value {
+async fn oauth_login_start(cn: Option<bool>, expected: Option<String>) -> Value {
     let cn = cn.unwrap_or(true);
-    offload(move || match ops::oauth_login_start(cn) {
+    offload(move || match ops::oauth_start_for(cn, expected) {
         Ok(v) => json!({ "ok": true, "data": v }),
         Err(e) => json!({ "ok": false, "error": e }),
     })
@@ -1113,10 +1113,7 @@ async fn quota_all(progress: tauri::ipc::Channel<Value>, keys: Option<Vec<String
                             let r = match login {
                                 Some(login) if form == "enterprise" => {
                                     let response = api::enterprise_usage_as(&login);
-                                    match response.pointer("/body/data/credit") {
-                                        Some(credit) if !credit.is_null() => json!({"status": 200, "credit": credit}),
-                                        _ => json!({"error": "未取得企业信用"}),
-                                    }
+                                    api::enterprise_balance(&response)
                                 }
                                 Some(login) => api::get_quota_as(&login),
                                 None => Value::Null, // 登录态文件缺失 → 上层记 skipped
@@ -1125,7 +1122,7 @@ async fn quota_all(progress: tauri::ipc::Channel<Value>, keys: Option<Vec<String
                                 let denied = r["permission_denied"].as_bool().unwrap_or(false);
                                 let ok = !denied && r["error"].is_null() && r["status"] == 200;
                                 let _ = ch.send(json!({"key":key, "ok":ok, "permission_denied":denied,
-                                    "credit":r["credit"], "parsed":r["parsed"]}));
+                                    "kind":r["kind"], "credit":r["credit"], "parsed":r["parsed"]}));
                             }
                             (key, nick, r)
                         })
@@ -1164,7 +1161,8 @@ async fn quota_all(progress: tauri::ipc::Channel<Value>, keys: Option<Vec<String
             }
             if let Some(err) = r.get("error") {
                 let emsg = err.as_str().unwrap_or("");
-                let (kind, cooldown) = classify_checkin_err(emsg);
+                let (fallback, cooldown) = classify_checkin_err(emsg);
+                let kind = r["kind"].as_str().unwrap_or(&fallback);
                 results.push(json!({"uid": uid, "nickname": nick, "ok": false, "skipped": false, "error": err, "kind": kind, "cooldown": cooldown}));
                 fail += 1; continue;
             }
@@ -1666,18 +1664,32 @@ async fn save_export(name: String, data: String) -> Result<Value, String> {
         return Ok(json!({"cancelled":true}));
     };
     tauri::async_runtime::spawn_blocking(move || {
-        use std::io::Write;
+        #[allow(unused_mut)]
         let mut options = std::fs::OpenOptions::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.create_new(true).write(true).open(dest.path())
+        write_export(options, dest.path(), &data)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn write_export(mut options: std::fs::OpenOptions, path: &std::path::Path, data: &str) -> Result<Value, String> {
+        use std::io::Write;
+        let mut file = options.create_new(true).write(true).open(path)
             .map_err(|_| "文件已存在或无法写入，请更换名称".to_string())?;
         file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
         Ok(json!({"ok":true}))
-    }).await.map_err(|e| e.to_string())?
+}
+
+#[test]
+fn export_never_replaces_existing_file() {
+    let path = std::env::temp_dir().join(format!("hub-export-{}", std::process::id()));
+    write_export(std::fs::OpenOptions::new(), &path, "original").unwrap();
+    assert!(write_export(std::fs::OpenOptions::new(), &path, "replacement").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
+    std::fs::remove_file(path).unwrap();
 }
 
 #[tauri::command]

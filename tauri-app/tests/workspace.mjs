@@ -1,4 +1,5 @@
 import { chromium } from "playwright-core";
+import { audit } from "./audit.mjs";
 import { existsSync } from "node:fs";
 import assert from "node:assert/strict";
 const executablePath = [
@@ -196,6 +197,7 @@ try {
       .first()
       .click();
   const row = (i) => p.locator('[data-id="' + i + '"]');
+  await audit(p, click, row);
   await row(1).waitFor();
   assert.deepEqual(
     await p.evaluate(() => [
@@ -336,6 +338,10 @@ try {
     accounts[0].nickname = "VeryLongAccountName".repeat(15);
     render();
   });
+  assert.equal(
+    await row(0).locator(".name").getAttribute("title"),
+    "VeryLongAccountName".repeat(15),
+  );
   for (const width of [980, 390, 1360]) {
     await p.setViewportSize({ width, height: 700 });
     assert(await row(3).locator(".bad").isVisible());
@@ -407,6 +413,10 @@ try {
   };
   await start(1);
   await click("retry");
+  assert.match(
+    await p.innerText("#status"),
+    /正在核对登录身份和会话归属|已核对/,
+  );
   await p.waitForFunction(() =>
     document.querySelector("#status").innerText.includes("已核对"),
   );

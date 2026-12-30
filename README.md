@@ -4,7 +4,9 @@
 
 **切换前请保存工作。** 切换会重启 WorkBuddy。默认开启会话跟随，可能搬移会话和自动化归属；可在确认框中按次关闭，或在偏好设置中更改默认值。
 
-### 0.12.1 工作台
+### 0.12.2 工作台
+
+- 官方拒绝登录时显示「登录失效」，可在「需登录」逐个重登。扫码账户和身份类型必须与目标一致，否则不写入；若扫码不返回企业身份，请在官方客户端选择对应企业，再保存登录态。
 
 - 余额逐个显示，当前账户先查。行末刷新单个账户，「待处理」可仅重试失败项。
 - 点击账户名添加本机备注或对比当前账户。新增七天内到期、有余额无异常、查询失败筛选。会话支持按 ID 搜索。
@@ -95,8 +97,8 @@ npm run tauri build
 仓库已配置 GitHub Actions（`.github/workflows/release.yml`），**推送 `v*` tag 即自动构建并发布 Windows / Linux 产物**：
 
 ```bash
-git tag v0.12.1
-git push origin main refs/tags/v0.12.1
+git tag v0.12.2
+git push origin main refs/tags/v0.12.2
 # → Actions 自动跑 build-windows (nsis + 便携 zip) + build-linux (deb/AppImage)
 # → 产物自动发布到 Releases
 ```

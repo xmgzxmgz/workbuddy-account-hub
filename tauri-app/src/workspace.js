@@ -103,6 +103,9 @@ function expires(x) {
 }
 function balance(a) {
   const r = quota.get(a.key);
+  if (r?.kind === "session_dead") return { text: "登录失效" };
+  if (r?.kind === "rate_limited") return { text: "请求受限" };
+  if (r?.skipped && a.has_snapshot) return { text: "快照不可读" };
   if (!r?.ok || r.permission_denied)
     return {
       text: !a.has_snapshot
@@ -115,7 +118,9 @@ function balance(a) {
     };
   if (a.form === "enterprise") {
     const value = Number(r.credit);
-    return r.credit != null && r.credit !== "" && Number.isFinite(value)
+    return ["string", "number"].includes(typeof r.credit) &&
+      String(r.credit).trim() &&
+      Number.isFinite(value)
       ? { value, text: num(value) + " 信用" }
       : { text: "未取得" };
   }
@@ -124,7 +129,13 @@ function balance(a) {
   if (!pkgs?.length && !p?.hasUnlimited) return { text: "未取得" };
   if (p.hasUnlimited || pkgs.some((x) => x.is_unlimited))
     return { value: Infinity, text: "不限量" };
-  if (pkgs.some((x) => x.remain == null || x.remain === ""))
+  if (
+    pkgs.some(
+      (x) =>
+        !["string", "number"].includes(typeof x.remain) ||
+        !String(x.remain).trim(),
+    )
+  )
     return { text: "未取得" };
   const value = pkgs.reduce((s, x) => s + Number(x.remain), 0);
   const expiry = Math.min(
@@ -140,6 +151,7 @@ function balance(a) {
 function health(a) {
   const s = states[a.key] || {};
   if (!a.has_snapshot) return "未保存";
+  if (quota.get(a.key)?.kind === "session_dead") return "需重新登录";
   if (s.pause_until > Date.now()) return "暂停切换";
   if (s.state === "revoked") return "需重新登录";
   if (s.state === "expired") return "登录已过期";
@@ -150,6 +162,7 @@ function health(a) {
   if (quota.get(a.key)?.ok === false) return "额度查询失败";
   if (a.token_exp_ms && a.token_exp_ms < Date.now()) return "快照已过期";
   const q = balance(a);
+  if (quota.get(a.key)?.ok && q.value == null) return "余额数据不完整";
   if (q.expiry < Date.now() + 259200000) return "积分即将到期";
   if (q.value === 0) return "余额已用完";
   return "";
@@ -228,6 +241,7 @@ function renderList() {
         missing: !a.has_snapshot,
         login:
           !a.has_snapshot ||
+          quota.get(a.key)?.kind === "session_dead" ||
           ["expired", "revoked", "no_login"].includes(states[a.key]?.state) ||
           (a.token_exp_ms > 0 && a.token_exp_ms < Date.now()),
         empty: q.value === 0,
@@ -311,7 +325,7 @@ function renderList() {
  <button class="person" data-act="detail"><span class="av c${id % 5}">${esc(Array.from(name(a))[0])}</span><span class="clip"><b class="name" title="${label(a)}">${label(a)}</b><small class="clip">${esc(sub)}</small></span></button>
  <span>${q.text}${Number.isFinite(q.expiry) ? "<small>" + date(q.expiry) + " 起到期</small>" : ""}</span>
  <span class="${h ? "bad" : "muted"}">${h ? icon("circle-alert") + h : "已保存"}</span>
- ${a.key === current ? '<b class="good">使用中</b>' : a.has_snapshot ? btn("switch", "切换", "arrow-right-left") : btn("add", "扫码")}
+ ${a.key === current ? '<b class="good">使用中</b>' : quota.get(a.key)?.kind === "session_dead" ? btn("relogin", "重登") : a.has_snapshot ? btn("switch", "切换", "arrow-right-left") : btn("add", "扫码")}
  ${a.has_snapshot ? tool("one", "refresh-cw", "刷新此账户余额") : "<span></span>"}</div>`;
           })
           .join("")
@@ -460,6 +474,9 @@ function detail(a) {
         : "") +
       (m.last ? pair("最近切换", stamp(m.last)) : "") +
       pair("余额", balance(a).text) +
+      (quota.get(a.key)?.kind === "session_dead"
+        ? btn("relogin", "重新扫码登录", "", "primary")
+        : "") +
       (a.key !== current && accounts.some((x) => x.key === current)
         ? btn("compare", "与当前账户对比") +
           '<div id="comparison" hidden></div>'
@@ -482,7 +499,7 @@ function detail(a) {
       (prefs.private
         ? ""
         : `<label>本机备注<input id="note" maxlength="180" value="${esc(m.note)}"></label>`) +
-      (a.token_exp_ms ? pair("快照凭证到期", date(a.token_exp_ms)) : "") +
+      (a.token_exp_ms ? pair("快照凭证到期", stamp(a.token_exp_ms)) : "") +
       (states[a.key]?.last_verified
         ? pair(
             "最近检查",
@@ -769,16 +786,19 @@ function stopQR() {
   if (old?.loginId)
     call("oauth_login_cancel", { loginId: old.loginId }).catch(() => {});
 }
-async function qrLogin(cn) {
+async function qrLogin(cn, target = null) {
   stopQR();
-  const task = (session = {});
+  const task = (session = { target });
   modal(
-    "添加账户",
+    target ? "重新登录 · " + label(target) + " · " + form(target) : "添加账户",
     `<div class="actions">${btn("cn", "国内版", "", cn ? "primary" : "")}${btn("global", "国际版", "", cn ? "" : "primary")}</div><div id="qr"></div><p id="qrStatus">生成二维码中…</p>${btn(cn ? "cn" : "global", "刷新二维码", "refresh-cw")}`,
   );
   const status = $("qrStatus");
   try {
-    const { data } = await call("oauth_login_start", { cn });
+    const { data } = await call("oauth_login_start", {
+      cn,
+      expected: target?.key || null,
+    });
     task.loginId = data.loginId;
     if (session !== task) {
       await call("oauth_login_cancel", { loginId: data.loginId });
@@ -803,7 +823,16 @@ async function qrLogin(cn) {
       const p = await call("oauth_login_poll", { loginId: data.loginId });
       if (session !== task) return;
       if (p.done) {
-        session = null;
+        stopQR();
+        if (p.mismatch) {
+          $("qr").replaceChildren();
+          status.textContent =
+            "账户或身份类型不符，未写入。请关闭后重试；企业身份可在 WorkBuddy 中登录对应企业后保存登录态。";
+          $("modal")
+            .querySelectorAll("button:not([data-act=close])")
+            .forEach((b) => (b.disabled = true));
+          return;
+        }
         dismiss();
         notice("已保存扫码账户，当前登录未改变。");
         await reload();
@@ -878,8 +907,9 @@ async function action(k, a) {
     dismiss();
     return;
   }
+  if (k === "relogin") return qrLogin(true, a);
   if (k === "cn" || k === "global" || k === "add")
-    return qrLogin(k !== "global");
+    return qrLogin(k !== "global", k === "add" ? null : session?.target);
   if (k === "detail") {
     detail(a);
     return;
@@ -912,7 +942,7 @@ async function action(k, a) {
             ],
             prefs.density || "normal",
           ),
-        ) + pair("Account Hub", "0.12.1"),
+        ) + pair("Account Hub", "0.12.2"),
       );
     return;
   }
