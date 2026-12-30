@@ -32,6 +32,9 @@ use leveldb::kv::KV;
 use leveldb::options::{Options, ReadOptions, WriteOptions};
 use db_key::Key;
 
+mod pinning;
+pub use pinning::*;
+
 #[derive(Serialize)]
 pub struct AccountInfo {
     /// 账号键（vault 目录名 / 所有命令的标识）：`<uid>` 或 `<uid>@<enterpriseId>`
@@ -41,6 +44,10 @@ pub struct AccountInfo {
     pub nickname: Option<String>,
     pub current: bool,
     pub has_snapshot: bool,
+    /// v0.7.29：快照年龄（毫秒；None=无快照或读不到）
+    pub snapshot_age_ms: Option<i64>,
+    /// v0.7.29：快照内 AT 到期时间（epoch 毫秒，来自 auth.expiresAt；仅展示/预警）
+    pub token_exp_ms: Option<i64>,
     /// 企业版才有
     pub enterprise_id: Option<String>,
     /// "personal" | "enterprise"
@@ -512,6 +519,19 @@ pub fn cleanup_vault(vault: &Path) {
     }
 }
 
+/// v0.7.29：快照新鲜度 (年龄 ms, AT 到期 epoch ms) —— 只读 ~10KB 小 JSON，不触网。
+fn snapshot_freshness(vault: &Path, key: &str) -> (Option<i64>, Option<i64>) {
+    let p = vault.join(key).join("snapshot").join("auth.info");
+    let age = std::fs::metadata(&p).ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| now_ms() as i64 - d.as_millis() as i64);
+    let exp = std::fs::read_to_string(&p).ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("auth").and_then(|a| a.get("expiresAt")).and_then(|x| x.as_i64()));
+    (age, exp)
+}
+
 pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
     // 先把历史遗留的「裸 uid 目录装着企业版快照」改名，否则会被误判为个人版并互相覆盖
     migrate_legacy_snapshots(vault);
@@ -593,10 +613,15 @@ pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
         .into_iter()
         .map(|key| {
             let (uid, eid) = parse_key(&key);
+            let has_snapshot = snapshot_exists(vault, &key);
+            let (snapshot_age_ms, token_exp_ms) =
+                if has_snapshot { snapshot_freshness(vault, &key) } else { (None, None) };
             AccountInfo {
                 nickname: live_nick.get(&key).cloned().or_else(|| vault_nicks.get(&key).cloned()),
                 current: cur_key.as_deref() == Some(key.as_str()),
-                has_snapshot: snapshot_exists(vault, &key),
+                has_snapshot,
+                snapshot_age_ms,
+                token_exp_ms,
                 enterprise_id: eid.map(|s| s.to_string()),
                 form: if eid.is_some() { "enterprise".to_string() } else { "personal".to_string() },
                 uid: uid.to_string(),
@@ -1446,6 +1471,40 @@ pub fn switch_account_full(
     // 切换后由前端在确认 WorkBuddy 无任务运行后，调用 restart_workbuddy 重启 WorkBuddy 生效
     // （不是重启中枢——中枢重启会丢当前界面状态，且 WorkBuddy 自身需以新登录态重启）。
     log_event(vault, "switch", key, true, None, now_ms().saturating_sub(t_switch_start), "");
+
+    // v0.7.29：切换后验——写后回读只证明文件写了；这里在客户端起来后再复读 auth 文件，
+    // 确认客户端没有把身份改回旧号（5.13.x 慢启动可达 60~120s，最长等 120s）。
+    if was_running {
+        let vault_c = vault.to_path_buf();
+        let key_c = key.to_string();
+        let expect_uid = target_uid.clone();
+        let t_launch = now_ms();
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(125);
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let elapsed_ms = now_ms().saturating_sub(t_launch);
+                if elapsed_ms > 20_000 && is_workbuddy_running() {
+                    if let Some(uid) = current_uid() {
+                        if uid == expect_uid {
+                            log_event(&vault_c, "verify", &key_c, true, None, elapsed_ms, "");
+                            return;
+                        }
+                        if elapsed_ms > 95_000 {
+                            log_event(&vault_c, "verify", &key_c, false, None, elapsed_ms,
+                                      "客户端启动后登录身份与目标不一致（可能被客户端回退或吊销）");
+                            return;
+                        }
+                    }
+                }
+                if std::time::Instant::now() > deadline {
+                    log_event(&vault_c, "verify", &key_c, false, None, elapsed_ms, "等待客户端上线超时（120s）");
+                    return;
+                }
+            }
+        });
+    }
+
     Ok(SwitchResult {
         restart_required: true,
         restart_workbuddy: true,
@@ -1960,6 +2019,32 @@ fn guard_target(vault: &Path, key: &str) -> Result<(), String> {
     let Some(login) = login else {
         return Err(format!("TARGET_NO_LOGIN:{key}|该账号没有可用登录态快照，请先在官方客户端登录后回到 Hub 备份。"));
     };
+    // v0.7.29：体检去副作用——AT 本地已过期就短路判 expired，不再发网络请求。
+    if let Some(left) = wb_api::at_exp_left_ms(&login.token) {
+        if left <= 0 {
+            let pf = json!({ "state": "expired", "http_status": null, "label": "本地 JWT 已过期" });
+            record_probe(vault, key, &pf);
+            log_event(vault, "probe", key, false, None, 0, "expired(local)");
+            return Err(format!(
+                "TARGET_REVOKED:{key}|目标账号的 accessToken 已本地过期，切过去无法使用。\
+                请在官方客户端重新登录该账号后再试。"
+            ));
+        }
+    }
+    // v0.7.29：体检限速——两次网络探测至少间隔 800ms，避免批量体检连发触发风控。
+    {
+        use std::sync::Mutex;
+        static LAST_PROBE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        if let Ok(mut guard) = LAST_PROBE.lock() {
+            if let Some(t) = *guard {
+                let min = std::time::Duration::from_millis(800);
+                if let Some(rem) = min.checked_sub(t.elapsed()) {
+                    std::thread::sleep(rem);
+                }
+            }
+            *guard = Some(std::time::Instant::now());
+        }
+    }
     // 现场探测（一次只读请求，不轮换 token）
     let t0 = now_ms();
     let pf = wb_api::preflight_login(&login);
@@ -2558,272 +2643,6 @@ pub fn copy_sessions_in_db(db: &Path, from_uid: &str, to_uid: &str) -> Result<(i
 /// 不为 `&[u8]` / `Vec<u8>` / `String` 实现；因此不能用 `Database<&[u8]>` 当键类型，
 /// 必须自己定义拥有 `Vec<u8>` 的新类型并为它实现 `db_key::Key`
 /// （`from_u8` 拷贝字节入库、`as_slice` 把内部字节借给闭包读出）。
-#[derive(Clone)]
-struct BytesKey(Vec<u8>);
-
-impl BytesKey {
-    /// 取内部字节切片（inherent 方法，便于在遍历时读取键内容）
-    fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Key for BytesKey {
-    fn from_u8(key: &[u8]) -> Self {
-        BytesKey(key.to_vec())
-    }
-    fn as_slice<T, F: Fn(&[u8]) -> T>(&self, f: F) -> T {
-        f(&self.0)
-    }
-}
-
-/// 诊断日志：写入 %TEMP%/wb_pin_migrate.log，定位置顶迁移失败根因
-fn pin_log(msg: &str) {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::temp_dir().join("wb_pin_migrate.log"))
-    {
-        let _ = std::io::Write::write_all(&mut f, format!("[{ts}] {msg}\n").as_bytes());
-    }
-}
-
-pub fn migrate_renderer_pin_state(from_uid: &str, to_uid: &str) -> Result<(), String> {
-    // v0.7.19：整个迁移再包一层 catch_unwind。
-    //
-    // 这个函数的设计语义是 best-effort ——「置顶丢失只是体验问题，失败仅记录警告，
-    // 不阻断账号切换」。但 leveldb 0.8.6 在打开、迭代、put、以及错误格式化多处都
-    // 可能 panic（错误体含非 UTF-8 字节即触发）。不兜住的话，一个本应只影响
-    // 「置顶是否迁移」的次要问题，会直接把整个切换流程终止掉。
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        migrate_renderer_pin_state_inner(from_uid, to_uid)
-    })) {
-        Ok(r) => r,
-        Err(e) => {
-            let msg = if let Some(s) = (*e).downcast_ref::<&str>() {
-                (*s).to_string()
-            } else if let Some(s) = (*e).downcast_ref::<String>() {
-                s.clone()
-            } else {
-                "未知 panic（payload 不是字符串）".to_string()
-            };
-            pin_log(&format!("panic 已拦截: {msg}"));
-            Err(format!("渲染层置顶迁移内部异常（已拦截，不影响切换）: {msg}"))
-        }
-    }
-}
-
-fn migrate_renderer_pin_state_inner(from_uid: &str, to_uid: &str) -> Result<(), String> {
-    pin_log(&format!("=== migrate start from={from_uid} to={to_uid}"));
-    // 兼容两种 uid 格式：当前版 account.uid=完整UUID；旧版可能仅用前8位短id
-    let from_short = &from_uid[..from_uid.len().min(8)];
-    let to_short = &to_uid[..to_uid.len().min(8)];
-    let pairs: Vec<(String, String)> = vec![
-        (
-            format!("workbuddy-pinned-conversations:{from_uid}"),
-            format!("workbuddy-pinned-conversations:{to_uid}"),
-        ),
-        (
-            format!("workbuddy-pinned-conversations:{from_short}"),
-            format!("workbuddy-pinned-conversations:{to_short}"),
-        ),
-        (
-            format!("wb:conversation-list:expanded-state:u:{from_uid}"),
-            format!("wb:conversation-list:expanded-state:u:{to_uid}"),
-        ),
-        (
-            format!("wb:conversation-list:expanded-state:u:{from_short}"),
-            format!("wb:conversation-list:expanded-state:u:{to_short}"),
-        ),
-    ];
-
-    let mut dir = workbuddy_home();
-    dir.push("app");
-    dir.push("session");
-    dir.push("Local Storage");
-    dir.push("leveldb");
-    if !dir.exists() {
-        pin_log("dir missing, skip (Ok)");
-        return Ok(());
-    }
-
-    let db: Database<BytesKey> = match open_leveldb_with_retry(&dir) {
-        Ok(d) => {
-            pin_log("db open OK");
-            d
-        }
-        Err(e) => {
-            pin_log(&format!("db open FAIL: {e}"));
-            return Err(format!("渲染层 leveldb 打开失败: {e}"));
-        }
-    };
-
-    let read_opts = ReadOptions::new();
-    let iter = db.iter(read_opts);
-    iter.start();
-    let mut total: usize = 0;
-    let mut to_rename: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut dumped: usize = 0;
-    for (key, val) in iter {
-        total += 1;
-        let kbytes = key.as_bytes().to_vec();
-        let vbytes = val.to_vec();
-        if let Ok(kstr) = std::str::from_utf8(&kbytes) {
-            // 诊断：导出可能与置顶/会话相关的键与取值，便于定位真实键名与 uid 格式
-            if dumped < 60
-                && (kstr.contains("pinned")
-                    || kstr.contains("conversation")
-                    || kstr.contains("expanded")
-                    || kstr.contains("uid")
-                    || kstr.contains("user")
-                    || kstr.contains("account")
-                    || kstr.contains("session"))
-            {
-                pin_log(&format!(
-                    "KEY[{dumped}] {kstr} => {:.240}",
-                    String::from_utf8_lossy(&vbytes)
-                ));
-                dumped += 1;
-            }
-            for (from_pat, to_pat) in &pairs {
-                if let Some(base) = kstr.strip_suffix(from_pat) {
-                    let nk = format!("{base}{to_pat}");
-                    to_rename.push((nk.clone().into_bytes(), vbytes.clone()));
-                    pin_log(&format!("MATCH via from_pat={from_pat} -> new={nk}"));
-                    break;
-                }
-            }
-        }
-    }
-    pin_log(&format!(
-        "iter done total_keys={total} candidates={}",
-        to_rename.len()
-    ));
-    if to_rename.is_empty() {
-        pin_log("no candidates -> no-op OK");
-        return Ok(());
-    }
-
-    let mut done: usize = 0;
-    for (new_key, val) in &to_rename {
-        // 合并语义：先读目标键已有值，把源置顶去重追加，避免覆盖目标账号原本的置顶
-        let merged: Vec<u8> = match db.get(ReadOptions::new(), BytesKey(new_key.clone())) {
-            Ok(Some(existing)) => merge_pinned_json(val, &existing),
-            _ => val.clone(),
-        };
-        // 反推源（旧）键：写成功后才删除，避免写入失败丢源数据
-        let mut old: Option<Vec<u8>> = None;
-        if let Ok(nstr) = std::str::from_utf8(new_key) {
-            for (from_pat, to_pat) in &pairs {
-                if let Some(base) = nstr.strip_suffix(to_pat) {
-                    old = Some(format!("{base}{from_pat}").into_bytes());
-                    break;
-                }
-            }
-        }
-        if let Some(old) = old {
-            // put 带重试：应对 leveldb 偶发 IO/锁错误（强杀 WB 后库状态可能瞬时不一致）
-            let mut put_ok = false;
-            let mut last_err = String::new();
-            for attempt in 0..6 {
-                match db.put(WriteOptions::new(), BytesKey(new_key.clone()), &merged) {
-                    Ok(_) => {
-                        put_ok = true;
-                        break;
-                    }
-                    Err(e) => {
-                        // 同 open_leveldb_with_retry：错误格式化本身可能 panic，必须走安全路径
-                        last_err = leveldb_err_str(&e);
-                        pin_log(&format!("put attempt {attempt} FAIL: {last_err}"));
-                        std::thread::sleep(std::time::Duration::from_millis(400));
-                    }
-                }
-            }
-            if put_ok {
-                let d = WriteOptions::new();
-                let _ = db.delete(d, BytesKey(old));
-                done += 1;
-                pin_log(&format!("renamed OK new_len={}", merged.len()));
-            } else {
-                pin_log(&format!("put ALL FAIL: {last_err} (源键保留，可下次重试)"));
-            }
-        }
-    }
-    pin_log(&format!("done={done}"));
-    if done == 0 {
-        return Err("渲染层置顶键已找到但写入失败（leveldb 可能无法写入）".into());
-    }
-    Ok(())
-}
-
-/// 合并两个置顶列表（PinnedItem[] JSON）：目标原有项在前，源新增项按 `id` 去重追加在后。
-/// 任一解析失败则回退为 `dst`（尽量不丢数据）。用于切换账号时把源账号置顶并入目标账号，
-/// 同时保留目标账号原本的置顶，避免"覆盖即丢失"。
-fn merge_pinned_json(src: &[u8], dst: &[u8]) -> Vec<u8> {
-    let parse_arr = |b: &[u8]| -> Vec<serde_json::Value> {
-        match serde_json::from_slice::<serde_json::Value>(b) {
-            Ok(serde_json::Value::Array(a)) => a,
-            _ => Vec::new(),
-        }
-    };
-    let mut dst_arr = parse_arr(dst);
-    let src_arr = parse_arr(src);
-    let mut seen: std::collections::HashSet<String> = dst_arr
-        .iter()
-        .filter_map(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
-        .collect();
-    for item in src_arr {
-        let id = item.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        if !id.is_empty() && !seen.contains(&id) {
-            dst_arr.push(item);
-            seen.insert(id);
-        }
-    }
-    serde_json::to_vec(&dst_arr).unwrap_or_else(|_| dst.to_vec())
-}
-
-/// ⚠️ leveldb 0.8.6 的错误格式化本身会 panic，绝不可直接 `e.to_string()` / `{e}`。
-///
-/// 该版本 `src/database/error.rs:29` 在 `Display` 实现里用
-/// `str::from_utf8(..).unwrap()` 拼接错误详情。而 Chromium 的 Local Storage
-/// 键值天然是二进制（UTF-16 等），只要错误体里带一个非 UTF-8 字节，
-/// 格式化错误这一步就会抛 `Utf8Error { valid_up_to: 73, error_len: Some(1) }`。
-///
-/// 后果极隐蔽：本来只是「库被 WorkBuddy 锁住 / 数据损坏」这种**可重试的普通错误**，
-/// 却在打印它的一刻把整个进程 abort 掉（release 曾配 panic=abort），
-/// 用户看到的是「切换成功了但 Hub 没了」，而崩溃偏移指向 abort 实现，
-/// 与真正的出错点完全无关。此前的重试循环也因此从未真正生效 —— 第一次 Err 就炸了。
-///
-/// 拿不到错误详情，永远好过崩掉进程。
-fn leveldb_err_str<E: std::fmt::Display>(e: &E) -> String {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.to_string())) {
-        Ok(s) => s,
-        Err(_) => "leveldb 错误（详情无法解码：内部含非 UTF-8 字节）".to_string(),
-    }
-}
-
-/// 带重试地打开渲染层 leveldb（应对 WorkBuddy 刚退出、文件锁释放的极小时间窗）。
-fn open_leveldb_with_retry(dir: &Path) -> Result<Database<BytesKey>, String> {
-    let mut last_err = String::new();
-    for _ in 0..15 {
-        let mut opts = Options::new();
-        opts.create_if_missing = false;
-        match Database::open(dir, opts) {
-            Ok(db) => return Ok(db),
-            Err(e) => {
-                // 必须走 leveldb_err_str：直接 to_string() 会在错误含非 UTF-8 字节时 panic
-                last_err = leveldb_err_str(&e);
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-        }
-    }
-    Err(format!("打开渲染层 localStorage 失败（已重试）: {last_err}"))
-}
-
 /// 把当前登录态切换为快照 auth（目标账号）。
 ///
 /// ⚠️ 关键约束（修复「切换后还是原账号 / 昵称被覆盖」）：
@@ -2902,6 +2721,42 @@ fn collect_vault_accounts(vault: &Path) -> Vec<serde_json::Value> {
     best.into_values().collect()
 }
 
+/// v0.7.29：切换文档规范化（纯函数，便于单测）——
+/// 1) lastLogin 归一：只有目标 uid 为 true（workbuddy-shift 0.10.2 实测：客户端按
+///    accounts[] 里 lastLogin=true 的条目选当前账号，旧号留 true 会停在旧号）
+/// 2) displayName 补全为 string|null（workbuddy-hub 0.1.35 / 5.13.2 SchemaError 10000）
+fn normalize_switch_doc(out: &mut Value, target_uid: &str) {
+    if let Some(acc) = out.get_mut("account").and_then(|v| v.as_object_mut()) {
+        acc.insert("lastLogin".into(), json!(true));
+    }
+    if let Some(arr) = out.get_mut("allAccounts").and_then(|v| v.as_array_mut()) {
+        for a in arr.iter_mut() {
+            let is_target = a.get("uid").and_then(|u| u.as_str()) == Some(target_uid);
+            if let Some(o) = a.as_object_mut() { o.insert("lastLogin".into(), json!(is_target)); }
+        }
+    }
+    if let Some(arr) = out.get_mut("accounts").and_then(|v| v.as_array_mut()) {
+        for a in arr.iter_mut() {
+            if let Some(o) = a.as_object_mut() { o.insert("lastLogin".into(), json!(true)); }
+        }
+    }
+    fn fix_dn(v: &mut Value) {
+        if let Some(o) = v.as_object_mut() {
+            let ok = matches!(o.get("displayName"), Some(Value::String(_)) | Some(Value::Null));
+            if !ok {
+                let nn = o.get("nickname").and_then(|n| n.as_str()).map(|s| s.to_string());
+                o.insert("displayName".into(), match nn { Some(s) => json!(s), None => Value::Null });
+            }
+        }
+    }
+    if let Some(a) = out.get_mut("account") { fix_dn(a); }
+    for k in ["allAccounts", "accounts"] {
+        if let Some(arr) = out.get_mut(k).and_then(|v| v.as_array_mut()) {
+            for a in arr.iter_mut() { fix_dn(a); }
+        }
+    }
+}
+
 fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String> {
     let src_s = std::fs::read_to_string(src_auth).map_err(|e| format!("读取目标登录态失败: {e}"))?;
     let target: serde_json::Value =
@@ -2915,6 +2770,25 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
     let tok_plain_ok = tok.and_then(|t| t.as_str()).map(|t| !t.is_empty()).unwrap_or(false);
     if !tok_sealed && !tok_plain_ok {
         return Err("目标账号没有保存过登录态 token（accessToken），无法切换。请先在官方客户端登录该账号，再在 Hub 点「保存当前登录态」".into());
+    }
+
+    // v0.7.29（对标 workbuddy-shift「切回校验有效期」）：目标快照 AT 已过期时看 RT——
+    // 连 RT 都没有/也过期 → 明确拒绝（写回去必 401）；有可用 RT → 放行（客户端启动自刷新）。
+    {
+        let now = now_ms() as i64;
+        let exp = target.get("auth").and_then(|a| a.get("expiresAt")).and_then(|x| x.as_i64()).unwrap_or(0);
+        let rexp = target.get("auth").and_then(|a| a.get("refreshExpiresAt")).and_then(|x| x.as_i64()).unwrap_or(0);
+        let has_rt = target.get("auth").and_then(|a| a.get("refreshToken")).map(|t| match t {
+            Value::String(s) => !s.is_empty(),
+            Value::Object(o) => o.contains_key("$wbEncrypted"),
+            _ => false,
+        }).unwrap_or(false);
+        if exp > 0 && exp < now {
+            if !has_rt || (rexp > 0 && rexp < now) {
+                return Err("目标账号快照的登录态已彻底过期（AT/RT 均已过期或缺失），请先在官方客户端重新登录该账号再切换。".into());
+            }
+            eprintln!("[account-hub] 目标快照 AT 已过期，将依赖客户端启动时用 RT 刷新");
+        }
     }
 
     // 目标账号真实身份（快照里的 account 条目，uid 保持真实值，不改写）
@@ -2976,47 +2850,8 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
     // accounts 数组：放目标账号真实条目（单元素；WorkBuddy 多账号切换实际看 allAccounts）
     out["accounts"] = Value::Array(vec![target_entry.clone()]);
 
-    // v0.7.28（workbuddy-shift 0.10.2 实测）：客户端按 accounts[] 里 lastLogin=true 的条目
-    // 选当前账号；旧账号保留 true 时即使写对位置也会停在旧号。目标以外条目统一归一为 false。
-    {
-        if let Some(acc) = out.get_mut("account").and_then(|v| v.as_object_mut()) {
-            acc.insert("lastLogin".into(), json!(true));
-        }
-        if let Some(arr) = out.get_mut("allAccounts").and_then(|v| v.as_array_mut()) {
-            for a in arr.iter_mut() {
-                let is_target = a.get("uid").and_then(|u| u.as_str()) == Some(target_uid.as_str());
-                if let Some(o) = a.as_object_mut() {
-                    o.insert("lastLogin".into(), json!(is_target));
-                }
-            }
-        }
-        if let Some(arr) = out.get_mut("accounts").and_then(|v| v.as_array_mut()) {
-            for a in arr.iter_mut() {
-                if let Some(o) = a.as_object_mut() {
-                    o.insert("lastLogin".into(), json!(true));
-                }
-            }
-        }
-    }
-    // v0.7.28（workbuddy-hub 0.1.35 / 客户端 5.13.2）：displayName 必须是 string|null，
-    // 缺失或其它类型会触发 10000 SchemaError。补全为 nickname（字符串）或 null。
-    {
-        fn fix_display_name(v: &mut Value) {
-            if let Some(o) = v.as_object_mut() {
-                let ok = matches!(o.get("displayName"), Some(Value::String(_)) | Some(Value::Null));
-                if !ok {
-                    let nn = o.get("nickname").and_then(|n| n.as_str()).map(|s| s.to_string());
-                    o.insert("displayName".into(), match nn { Some(s) => json!(s), None => Value::Null });
-                }
-            }
-        }
-        if let Some(a) = out.get_mut("account") { fix_display_name(a); }
-        for key in ["allAccounts", "accounts"] {
-            if let Some(arr) = out.get_mut(key).and_then(|v| v.as_array_mut()) {
-                for a in arr.iter_mut() { fix_display_name(a); }
-            }
-        }
-    }
+    // v0.7.29：规范化（lastLogin 归一 + displayName 补全，纯函数便于测试）
+    normalize_switch_doc(&mut out, &target_uid);
 
     // v0.7.17：把 auth.lastRefreshTime 对齐到当前时刻。
     // 客户端启动后按它算 refresh 冷却；若快照里是"几天前"的时间，客户端会在启动 1 秒内
@@ -4199,3 +4034,56 @@ pub fn export_conversation_history(uid: &str, include_deleted: bool, with_usage:
     serde_json::to_string_pretty(&serde_json::Value::Object(out)).unwrap_or_else(|_| "{}".to_string())
 }
 
+
+
+#[cfg(test)]
+mod v0729_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_doc_sets_lastlogin_only_for_target() {
+        let mut doc = json!({
+            "account": {"uid": "A", "nickname": "nA"},
+            "allAccounts": [
+                {"uid": "A", "lastLogin": true, "nickname": "nA"},
+                {"uid": "B", "lastLogin": true, "nickname": "nB"}
+            ],
+            "accounts": [{"uid": "B", "lastLogin": true, "nickname": "nB"}]
+        });
+        normalize_switch_doc(&mut doc, "B");
+        assert_eq!(doc["account"]["lastLogin"], json!(true));
+        assert_eq!(doc["allAccounts"][0]["lastLogin"], json!(false));
+        assert_eq!(doc["allAccounts"][1]["lastLogin"], json!(true));
+        assert_eq!(doc["accounts"][0]["lastLogin"], json!(true));
+    }
+
+    #[test]
+    fn normalize_doc_fills_displayname_string_or_null() {
+        let mut doc = json!({
+            "account": {"uid": "A", "nickname": "小明"},
+            "allAccounts": [
+                {"uid": "A", "nickname": {"$wbEncrypted": 1, "envelope": "xx"}},
+                {"uid": "B", "nickname": "小红", "displayName": "小红"}
+            ],
+            "accounts": []
+        });
+        normalize_switch_doc(&mut doc, "A");
+        assert_eq!(doc["account"]["displayName"], json!("小明"));
+        assert_eq!(doc["allAccounts"][0]["displayName"], json!(null));
+        assert_eq!(doc["allAccounts"][1]["displayName"], json!("小红"));
+    }
+
+    #[test]
+    fn sealed_envelope_bytes_untouched_by_normalize() {
+        let env = json!({"$wbEncrypted": 1, "envelope": "QUJDREVGRw=="});
+        let mut doc = json!({
+            "auth": {"accessToken": env.clone(), "refreshToken": env.clone()},
+            "account": {"uid": "U1"},
+            "allAccounts": [{"uid": "U1"}],
+            "accounts": [{"uid": "U1"}]
+        });
+        normalize_switch_doc(&mut doc, "U1");
+        assert_eq!(doc["auth"]["accessToken"], env);
+        assert_eq!(doc["auth"]["refreshToken"], env);
+    }
+}

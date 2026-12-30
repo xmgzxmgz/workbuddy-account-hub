@@ -12,6 +12,31 @@
 
 ---
 
+## v0.7.29（2026-12-30）— 🧹 十项优化：刷新源对齐 / 快照新鲜度 / 体检去副作用 / 诊断包 / 模块拆分
+
+一次收掉 10 项代码与工程优化（对标社区 + 自家实测）：
+
+1. **autoRenew 文案对齐单刷新源**：明确「客户端只刷当前号 / Hub 自动续期只刷非当前号 /
+   青龙已隔离不刷新」；同号客户端在线时勿手动续期
+2. **Hub → 青龙 token 同步脚本**：`scripts/sync_qinglong_tokens.py` + example
+   `dump_plain_tokens`（离线解密、JWT 过期过滤、备份后 sudo 写入 token.json + env），
+   解决青龙隔离后 token 过期无来源问题
+3. **切换后验**：客户端起来后后台复读 auth 文件 uid，与目标一致记 `verify ok`，
+   不一致/超时（最长 120s，兼容 5.13.x 慢启动）记 `verify` 失败事件
+4. **快照新鲜度暴露**：`AccountInfo` 新增 `snapshot_age_ms` / `token_exp_ms`
+5. **体检去副作用 + 限速**：AT 本地已过期直接短路判 expired（不发请求）；两次网络探测
+   最小间隔 800ms
+6. **拆分 `account_ops`**：置顶/leveldb 相关实现移出为 `pinning.rs` 模块（-265 行）
+7. **新增单测**：`normalize_switch_doc` 3 条（lastLogin 归一 / displayName 补全 / 信封字节不变）
+8. **前端超时统一**：`invokeWithTimeout` 默认 8s → 20s（core.js / main.js 同步）
+9. **切回校验有效期**：目标快照 AT 已过期且无可用 RT → 明确拒绝；有 RT → 放行提示
+10. **一键诊断包**：新命令 `diagnostic_bundle()`（版本/平台/进程/uid/登录态路径/at-rest/
+    账号新鲜度/路径报告/最近事件）+ 设置页「一键诊断包」折叠区带复制按钮
+
+验证：cargo test 22 套件全过（含新增 3 条）、clippy 0；同步脚本 dry-run + 实跑验证（7 个有效账号）。
+
+---
+
 ## v0.7.28（2026-12-30）— 🔐 对标社区最新方案：切号原样写回 / lastLogin 归一 / displayName 补全
 
 **背景**：官方 5.13.x 之后社区工具（workbuddy-shift 0.10.4、cc-switch 4.0.52、

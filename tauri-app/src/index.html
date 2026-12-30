@@ -1116,6 +1116,10 @@
           <div id="set-auth" style="margin-top:6px;line-height:1.7;word-break:break-all;">点击展开以检测…</div>
         </details>
         <details style="font-size:11px;color:var(--muted);">
+          <summary style="cursor:pointer;" onclick="if(!this.dataset.loaded){this.dataset.loaded='1';loadDiagnosticBundle();}">一键诊断包（贴 issue 用）</summary>
+          <div id="set-diag" style="margin-top:6px;line-height:1.7;">点击展开以生成…</div>
+        </details>
+        <details style="font-size:11px;color:var(--muted);">
           <summary style="cursor:pointer;" onclick="if(!this.dataset.loaded){this.dataset.loaded='1';loadIgnoredAccounts();}">已删除账号（可还原）</summary>
           <div id="ignored-list" style="margin-top:6px;line-height:1.7;">点击展开以查看…</div>
         </details>

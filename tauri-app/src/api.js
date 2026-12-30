@@ -444,7 +444,7 @@ function toggleAutoRefresh() {
   saveToolsCfg({ autoRenew: on });
   syncToolsJson();   // 写 vault/tools.json 给 Rust 守护线程读
   if (on) {
-    NotifyCenter.push('自动续期守护已开启（后台线程，Hub 关窗不中断）：每 30 分钟扫描，仅续期 7 天内过期且非当前登录的账号', 'ok');
+    NotifyCenter.push('自动续期守护已开启（后台线程，Hub 关窗不中断）：每 30 分钟扫描，仅续期「非当前登录」且 7 天内到期的账号——这是非当前号的唯一刷新源（青龙签到已隔离不刷新，客户端只刷当前号）；同号客户端在线时勿手动续期', 'ok');
     runAutoRefresh(true);   // 立即扫一次给即时反馈
   } else {
     NotifyCenter.push('自动续期守护已关闭', 'info');
@@ -1308,6 +1308,22 @@ async function clearExeSetting() {
 // 「切换报成功但账号没变」的两个根因都体现在这里：
 //   1) 写回的目标文件不是客户端真正在读的那个（多份 workbuddy-desktop*.info）
 //   2) 登录态是 $wbEncrypted 加密落盘，而 Hub 无法取得 at-rest 密钥
+async function loadDiagnosticBundle() {
+  const el = $('set-diag');
+  el.textContent = '生成中…';
+  try {
+    const t = await invoke('diagnostic_bundle');
+    window.__diagText = t;
+    el.innerHTML = '<pre style="white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto;margin:0;">'
+      + escapeHtml(t) + '</pre>'
+      + '<button class="btn sm" style="margin-top:6px;" onclick="copyDiagnosticBundle()">复制诊断包</button>';
+  } catch (e) { el.textContent = '生成失败：' + e; }
+}
+function copyDiagnosticBundle() {
+  try { navigator.clipboard.writeText(window.__diagText || ''); toast('诊断包已复制到剪贴板'); }
+  catch (e) { toast('复制失败: ' + e, 'err'); }
+}
+
 async function loadAuthPathReport() {
   const el = $('set-auth');
   el.textContent = '检测中…';

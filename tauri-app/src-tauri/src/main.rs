@@ -191,6 +191,45 @@ fn get_auth_path_report() -> Value {
     api::auth_path_report()
 }
 
+/// v0.7.29：一键诊断包——汇总版本/平台/进程/当前 uid/登录态路径/at-rest 能力/
+/// 账号快照新鲜度/auth 路径报告/最近事件，方便直接粘贴到 issue。
+#[tauri::command]
+fn diagnostic_bundle() -> String {
+    let vault = ops::vault_dir();
+    let mut s = String::new();
+    s.push_str("=== WorkBuddy Account Hub 诊断包 ===\n");
+    s.push_str(&format!("version: {}\n", env!("CARGO_PKG_VERSION")));
+    s.push_str(&format!("os: {} {}\n", std::env::consts::OS, std::env::consts::ARCH));
+    s.push_str(&format!("client_arch: {}\n", api::client_arch()));
+    s.push_str(&format!("workbuddy_running: {}\n", ops::is_workbuddy_running()));
+    s.push_str(&format!("current_uid: {:?}\n", ops::current_uid()));
+    s.push_str(&format!("auth_file: {:?}\n", ops::auth_file().map(|p| p.to_string_lossy().to_string())));
+    s.push_str(&format!("at_rest_seal_ready: {}\n", api::at_rest_seal_ready()));
+    s.push_str("\n[accounts]\n");
+    for a in ops::list_accounts(&vault) {
+        s.push_str(&format!(
+            "- key={} nick={} current={} snap={} age_h={:.1} at_exp={:?}\n",
+            a.key,
+            a.nickname.as_deref().unwrap_or("-"),
+            a.current,
+            a.has_snapshot,
+            a.snapshot_age_ms.map(|v| v as f64 / 3_600_000.0).unwrap_or(-1.0),
+            a.token_exp_ms,
+        ));
+    }
+    s.push_str("\n[auth_path_report]\n");
+    s.push_str(&serde_json::to_string_pretty(&api::auth_path_report()).unwrap_or_default());
+    s.push_str("\n\n[recent events] (last 12)\n");
+    if let Ok(ev) = std::fs::read_to_string(vault.join("events.jsonl")) {
+        let lines: Vec<&str> = ev.lines().collect();
+        for l in lines.iter().rev().take(12).rev() {
+            s.push_str(l);
+            s.push('\n');
+        }
+    }
+    s
+}
+
 /// 删除一个已保存的账号（失效账号清理）。
 /// 快照会被移到 vault/.trash/ 而非直接删除，可用 restore_account 还原。
 #[tauri::command]
@@ -1460,6 +1499,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_all,
             get_auth_path_report,
+            diagnostic_bundle,
             delete_account,
             restore_account,
             list_ignored_accounts,

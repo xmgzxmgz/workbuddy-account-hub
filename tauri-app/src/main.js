@@ -16,7 +16,8 @@ function rawInvoke(cmd, args = {}) {
   return window.__TAURI__.core.invoke(cmd, args);
 }
 // 带超时保护的 invoke，避免启动时 IPC 未就绪导致无限挂起
-function invokeWithTimeout(cmd, args = {}, ms = 8000) {
+// v0.7.29：统一默认超时 8s→20s（Windows 多账号/慢盘下不少命令 8s 偏紧；get_all 单独 30s）
+function invokeWithTimeout(cmd, args = {}, ms = 20000) {
   return Promise.race([
     rawInvoke(cmd, args),
     new Promise((_, reject) => setTimeout(() => reject(new Error('Tauri invoke 超时: ' + cmd)), ms))

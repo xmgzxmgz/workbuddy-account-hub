@@ -1571,7 +1571,8 @@ fn now_ms_i64() -> i64 {
 }
 
 /// JWT 里 `exp` 距现在的剩余毫秒（解析失败返回 None）
-fn at_exp_left_ms(token: &str) -> Option<i64> {
+/// v0.7.29：对外暴露 AT 剩余有效期（毫秒；None=非 JWT/解析失败）——供体检短路与接口复用。
+pub fn at_exp_left_ms(token: &str) -> Option<i64> {
     let exp = jwt_payload(token)?.get("exp")?.as_u64()? as i64;
     Some(exp * 1000 - now_ms_i64())
 }
