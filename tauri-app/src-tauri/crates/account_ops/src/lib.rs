@@ -2196,7 +2196,7 @@ pub fn delete_account(vault: &Path, uid: &str) -> Result<DeleteResult, String> {
     // 昵称仅用于回执展示
     let nickname = list_accounts(vault)
         .into_iter()
-        .find(|a| a.uid == uid)
+        .find(|a| a.key == uid)
         .and_then(|a| a.nickname);
 
     // 1) 移走快照（含 history）到回收站，可还原

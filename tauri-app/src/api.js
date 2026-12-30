@@ -801,6 +801,7 @@ function renderQuotaAll(results, opts) {
     const nick = acctLabel(r);
     const uid = r.uid;
     const nameCell = (rankNo ? `<b style="color:var(--amber)">#${idx + 1}</b> ` : '') + `<b>${escapeHtml(nick || uid)}</b><br><span style="font-size:10px;color:var(--muted)">${acctUidMask(uid)}</span>`;
+    if (r.credit != null) return `<tr><td>${nameCell}</td><td colspan="6">企业信用：${escapeHtml(r.credit)}</td></tr>`;
     if (r.permission_denied) {
       const tip = escapeHtml(r.permission_msg || '该账号计费额度读取仍被官方网关拒绝（可能为账号权限或网关风控限制）');
       return `<tr><td>${nameCell}</td><td colspan="6" class="perm-denied" title="${tip}">⚠ 计费读取被网关拒绝<small style="display:block;color:var(--muted);font-weight:400;font-size:10px;">可能为账号权限或风控限制 · 签到/能量不受影响</small></td></tr>`;

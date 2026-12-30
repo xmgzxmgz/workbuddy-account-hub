@@ -440,6 +440,7 @@ fn session_links_delete(group_id: String) -> Value {
 /// 快照会被移到 vault/.trash/ 而非直接删除，可用 restore_account 还原。
 #[tauri::command]
 fn delete_account(uid: String) -> Result<Value, String> {
+    let _guard = ACCOUNT_WRITE.try_lock().map_err(|_| "已有账户操作进行中".to_string())?;
     let r = ops::delete_account(&ops::vault_dir(), &uid)?;
     Ok(serde_json::to_value(r).unwrap_or(Value::Null))
 }
@@ -447,6 +448,7 @@ fn delete_account(uid: String) -> Result<Value, String> {
 /// 恢复被删除的账号：解除隐藏 + 从回收站移回最近一份快照。
 #[tauri::command]
 fn restore_account(uid: String) -> Result<Value, String> {
+    let _guard = ACCOUNT_WRITE.try_lock().map_err(|_| "已有账户操作进行中".to_string())?;
     ops::restore_account(&ops::vault_dir(), &uid)
 }
 
@@ -1065,22 +1067,25 @@ async fn quota_all() -> Value {
                     .iter()
                     .map(|a| {
                         let key = a.key.clone();
-                        let uid_only = a.uid.clone();
                         let form = a.form.clone();
                         let nick = a.nickname.clone().unwrap_or_default();
                         s.spawn(move || {
-                            // 成长系统仅个人版（实测 5.9.3）：企业形态自动改用同账号的
-                            // 个人版快照 token；没有个人版快照则按登录态缺失跳过。
+                            // 企业信用与个人积分不能混用。
                             // v0.7.10：当前账号用实况文件（快照可能已被吊销 → 自己的号 401）
                             let is_cur = ops::current_account_key().as_deref() == Some(key.as_str());
                             let login = if is_cur {
                                 wb_api::load_login().or_else(|| account_login(vault, &key))
-                            } else if form == "enterprise" {
-                                account_login(vault, &uid_only)
                             } else {
                                 account_login(vault, &key)
                             };
                             let r = match login {
+                                Some(login) if form == "enterprise" => {
+                                    let response = api::enterprise_usage_as(&login);
+                                    match response.pointer("/body/data/credit") {
+                                        Some(credit) if !credit.is_null() => json!({"status": 200, "credit": credit}),
+                                        _ => json!({"error": "未取得企业信用"}),
+                                    }
+                                }
                                 Some(login) => api::get_quota_as(&login),
                                 None => Value::Null, // 登录态文件缺失 → 上层记 skipped
                             };
@@ -1099,7 +1104,7 @@ async fn quota_all() -> Value {
         let mut fi = 0usize;
         for a in &accs {
             if !a.has_snapshot {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true, "error": "无登录态快照"}));
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true, "error": "无登录态快照"}));
                 skipped += 1; continue;
             }
             let (uid, nick, r) = &fetched[fi]; fi += 1;
@@ -1129,6 +1134,7 @@ async fn quota_all() -> Value {
             if status == 200 { ok += 1; } else { fail += 1; }
             results.push(json!({
                 "uid": uid, "nickname": nick, "ok": status == 200, "skipped": false,
+                "key": uid, "credit": r.get("credit"),
                 "status": status,
                 "body": r.get("body").cloned().unwrap_or(Value::Null),
                 "parsed": r.get("parsed").cloned().unwrap_or(Value::Null)
@@ -1612,7 +1618,8 @@ fn current_model() -> Value {
 // ---------- 账号管理（account_ops） ----------
 
 #[tauri::command]
-fn list_accounts() -> Value {
+async fn list_accounts() -> Value {
+    offload(|| {
     let accs = ops::list_accounts(&ops::vault_dir());
     Value::Object({
         let mut m = serde_json::Map::new();
@@ -1621,35 +1628,39 @@ fn list_accounts() -> Value {
         m.insert("current_key".into(), serde_json::to_value(ops::current_account_key()).unwrap_or(Value::Null));
         m
     })
+    }).await
 }
 
 #[tauri::command]
 fn snapshot_current() -> Result<Value, String> {
+    let _guard = ACCOUNT_WRITE.try_lock().map_err(|_| "已有账户操作进行中".to_string())?;
     let m = ops::snapshot_current(&ops::vault_dir())?;
     Ok(serde_json::to_value(m).unwrap_or(Value::Null))
 }
 
 #[tauri::command]
 fn ensure_snapshot() -> Result<Value, String> {
+    let _guard = ACCOUNT_WRITE.try_lock().map_err(|_| "已有账户操作进行中".to_string())?;
     let m = ops::ensure_snapshot(&ops::vault_dir())?;
     Ok(serde_json::to_value(m).unwrap_or(Value::Null))
 }
 
+static ACCOUNT_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
-fn backup_all() -> Result<Value, String> {
-    let rows = ops::backup_all(&ops::vault_dir())?;
-    Ok(serde_json::to_value(rows).unwrap_or(Value::Null))
+async fn backup_all() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let _guard = ACCOUNT_WRITE.try_lock().map_err(|_| "已有账户操作进行中".to_string())?;
+        let rows = ops::backup_all(&ops::vault_dir())?;
+        Ok(serde_json::to_value(rows).unwrap_or(Value::Null))
+    }).await.map_err(|_| "备份任务中断".to_string())?
 }
 
 #[tauri::command]
-fn switch_account(uid: String, allow_unverified_write: Option<bool>, migrate_sessions: Option<bool>) -> Result<Value, String> {
-    // v0.7.18：必须就地兜住 panic。
-    //
-    // 这是个**同步** command，Tauri 会在 WebView2 的 IPC 回调里直接执行它 —— 也就是
-    // 站在跨 FFI 的边界上。一旦 panic 逃出去就是 "panic in a function that cannot
-    // unwind"，进程以 0xc0000409 直接死掉（用户看到「切换成功了但 Hub 没了」），
-    // 改成 panic=unwind 也救不回来。catch_unwind 把 panic 截在 Rust 侧，转成 Err
-    // 返回前端，Hub 继续存活。
+async fn switch_account(uid: String, allow_unverified_write: Option<bool>, migrate_sessions: Option<bool>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+    let _guard = ACCOUNT_WRITE.try_lock().map_err(|_| "已有账户操作进行中".to_string())?;
+    // 在事务锁内拦截 panic，避免锁中毒和异常越过 IPC 边界。
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         ops::switch_account_full(
             &ops::vault_dir(),
@@ -1660,6 +1671,7 @@ fn switch_account(uid: String, allow_unverified_write: Option<bool>, migrate_ses
     }))
     .map_err(|e| format!("切换过程中发生内部错误（已拦截，Hub 未退出）：{}", panic_payload_msg(&*e)))??;
     Ok(serde_json::to_value(r).unwrap_or(Value::Null))
+    }).await.map_err(|_| "切换任务中断".to_string())?
 }
 
 /// 从 `catch_unwind` 的 payload 里取出可读消息（`panic!("{}", x)` 落成 String，
@@ -1803,19 +1815,14 @@ pub fn run() {
         ])
         .setup(|app| {
             spawn_renew_guard(app.handle().clone());
-            // v0.7.7：启动后台瘦身存量备份（一次性，幂等）
             // v0.7.10：启动即同步当前账号快照——当前登录态是唯一真相，
             // 快照跟着刷新，否则「切走 → 切回」写回过期 token 必掉登录。
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(4));
+                let Ok(_guard) = ACCOUNT_WRITE.try_lock() else { return };
                 if ops::sync_current_snapshot(&ops::vault_dir()) {
                     eprintln!("[snapshot] 已用当前登录态刷新快照");
                 }
-            });
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_secs(8));
-                let (n, saved) = ops::slim_existing_backups(&ops::vault_dir());
-                if n > 0 { eprintln!("[backup] 启动瘦身 {n} 份，节省 {}MB", saved / 1048576); }
             });
             Ok(())
         })

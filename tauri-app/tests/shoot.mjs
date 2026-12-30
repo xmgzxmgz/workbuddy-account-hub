@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 const ROOT = '/Users/xiamuguizhi/code/workbuddy-account-hub';
 const tmp = mkdtempSync(join(tmpdir(), 'hub-shoot-'));
-let html = readFileSync(join(ROOT, 'tauri-app/src/index.html'), 'utf8');
+let html = readFileSync(join(ROOT, 'tauri-app/src/advanced.html'), 'utf8');
 for (const f of ['core.js','api.js','render.js','tools.js','main.js']) {
   const js = readFileSync(join(ROOT, 'tauri-app/src', f), 'utf8');
   html = html.replace(`<script src="${f}"></script>`, `<script>\n${js}\n</script>`);

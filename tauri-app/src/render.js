@@ -1002,10 +1002,7 @@ function bootBootstrap() {
     }
   }
   tryLoadAll();
-  setTimeout(() => tryBuddy(), 800);
-  setTimeout(() => {
-    if (ready()) startBuddyPoll(); // 自动轮询 + 到达自动领奖
-  }, 3000);
+  if (location.hash === '#pet') setTimeout(() => tryBuddy(), 800);
 }
 bootLog('脚本末尾：准备调用 bootBootstrap');
 bootBootstrap();

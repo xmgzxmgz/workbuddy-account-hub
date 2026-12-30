@@ -1,7 +1,7 @@
 {
   "name": "workbuddy-account-hub",
   "private": true,
-  "version": "0.5.25",
+  "version": "0.10.0",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
@@ -9,7 +9,8 @@
     "build": "tauri build"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.0.0"
+    "@tauri-apps/cli": "^2.0.0",
+    "playwright-core": "^1.66.1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0"

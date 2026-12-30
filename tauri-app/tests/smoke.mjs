@@ -16,7 +16,7 @@ const CHROME = [
 ].find(p => { try { readFileSync(p); return true; } catch { return false; } });
 if (!CHROME) { console.error('FAIL: 找不到 Chrome/Chromium'); process.exit(2); }
 
-let html = readFileSync(join(root, 'src', 'index.html'), 'utf8');
+let html = readFileSync(join(root, 'src', 'advanced.html'), 'utf8');
 // v0.7.0：多文件——把所有 <script src> 全部内联
 html = html.replace(/<script src="([^"]+)"><\/script>/g, (m, src) => {
   const js = readFileSync(join(root, 'src', src), 'utf8');
