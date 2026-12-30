@@ -2904,30 +2904,16 @@ fn collect_vault_accounts(vault: &Path) -> Vec<serde_json::Value> {
 
 fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String> {
     let src_s = std::fs::read_to_string(src_auth).map_err(|e| format!("读取目标登录态失败: {e}"))?;
-    let mut target: serde_json::Value =
+    let target: serde_json::Value =
         serde_json::from_str(&src_s).map_err(|e| format!("目标登录态 JSON 解析失败: {e}"))?;
 
-    // 新版客户端（5.6.0+）保存的快照把 auth.accessToken 等字段落成 $wbEncrypted 信封。
-    // v0.6.7 起已具备解密能力：切换前先在内存中解密（走官方 WorkBuddy.exe node 模式取钥，
-    // 绝不回写快照文件），解出明文后走下方原有校验/写回链路。
-    // 解密失败（无官方 exe / WORKBUDDY_EXE 未配置 / 密钥不匹配）时保持信封原样，
-    // 由下方加密检查给出明确报错。
-    wb_api::decrypt_envelope_fields(&mut target);
-
-    // ⚠️ 关键校验：目标快照必须含真实 auth.accessToken。
-    // materialize 生成的占位快照无 token（实测 allAccounts 条目不含 token），
-    // 若放行，写回登录态后 WorkBuddy 将以无 token 状态启动 → 登录态失效。
-    // 新版客户端加密格式（{"$wbEncrypted":...} dict）若经上方解密仍残留，说明解密
-    // 失败（官方 exe 不可达或密钥不匹配），必须明确报错而非静默放行。
+    // v0.7.28（对标 workbuddy-shift 0.10.4「原样写回」）：切换路径**不再解密/重封 auth**。
+    // auth 信封（$wbEncrypted）逐字节来自目标快照，避免任何重封装差异触发服务端
+    // token 重用检测（12153）。仅做结构校验：accessToken 必须是非空字符串或信封对象。
     let tok = target.get("auth").and_then(|a| a.get("accessToken"));
-    if tok.map(|t| t.is_object() && t.get("$wbEncrypted").is_some()).unwrap_or(false) {
-        return Err("目标快照的 accessToken 是新版客户端加密格式（$wbEncrypted），且自动解密失败（未找到可用的官方 WorkBuddy.exe）。请确认客户端已安装；若安装在自定义路径，请设置环境变量 WORKBUDDY_EXE 指向 WorkBuddy.exe 后重试".into());
-    }
-    let has_token = tok
-        .and_then(|t| t.as_str())
-        .map(|t| !t.is_empty())
-        .unwrap_or(false);
-    if !has_token {
+    let tok_sealed = tok.map(|t| t.is_object() && t.get("$wbEncrypted").is_some()).unwrap_or(false);
+    let tok_plain_ok = tok.and_then(|t| t.as_str()).map(|t| !t.is_empty()).unwrap_or(false);
+    if !tok_sealed && !tok_plain_ok {
         return Err("目标账号没有保存过登录态 token（accessToken），无法切换。请先在官方客户端登录该账号，再在 Hub 点「保存当前登录态」".into());
     }
 
@@ -2990,6 +2976,48 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
     // accounts 数组：放目标账号真实条目（单元素；WorkBuddy 多账号切换实际看 allAccounts）
     out["accounts"] = Value::Array(vec![target_entry.clone()]);
 
+    // v0.7.28（workbuddy-shift 0.10.2 实测）：客户端按 accounts[] 里 lastLogin=true 的条目
+    // 选当前账号；旧账号保留 true 时即使写对位置也会停在旧号。目标以外条目统一归一为 false。
+    {
+        if let Some(acc) = out.get_mut("account").and_then(|v| v.as_object_mut()) {
+            acc.insert("lastLogin".into(), json!(true));
+        }
+        if let Some(arr) = out.get_mut("allAccounts").and_then(|v| v.as_array_mut()) {
+            for a in arr.iter_mut() {
+                let is_target = a.get("uid").and_then(|u| u.as_str()) == Some(target_uid.as_str());
+                if let Some(o) = a.as_object_mut() {
+                    o.insert("lastLogin".into(), json!(is_target));
+                }
+            }
+        }
+        if let Some(arr) = out.get_mut("accounts").and_then(|v| v.as_array_mut()) {
+            for a in arr.iter_mut() {
+                if let Some(o) = a.as_object_mut() {
+                    o.insert("lastLogin".into(), json!(true));
+                }
+            }
+        }
+    }
+    // v0.7.28（workbuddy-hub 0.1.35 / 客户端 5.13.2）：displayName 必须是 string|null，
+    // 缺失或其它类型会触发 10000 SchemaError。补全为 nickname（字符串）或 null。
+    {
+        fn fix_display_name(v: &mut Value) {
+            if let Some(o) = v.as_object_mut() {
+                let ok = matches!(o.get("displayName"), Some(Value::String(_)) | Some(Value::Null));
+                if !ok {
+                    let nn = o.get("nickname").and_then(|n| n.as_str()).map(|s| s.to_string());
+                    o.insert("displayName".into(), match nn { Some(s) => json!(s), None => Value::Null });
+                }
+            }
+        }
+        if let Some(a) = out.get_mut("account") { fix_display_name(a); }
+        for key in ["allAccounts", "accounts"] {
+            if let Some(arr) = out.get_mut(key).and_then(|v| v.as_array_mut()) {
+                for a in arr.iter_mut() { fix_display_name(a); }
+            }
+        }
+    }
+
     // v0.7.17：把 auth.lastRefreshTime 对齐到当前时刻。
     // 客户端启动后按它算 refresh 冷却；若快照里是"几天前"的时间，客户端会在启动 1 秒内
     // 抢着 refresh——一旦该账号 RT 已被轮换/吊销，这次 401 会立刻触发强制登出。
@@ -2999,28 +3027,24 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
     }
 
     // 写回当前登录态文件（uid 保持真实，token 为目标真实 token）
-    //
-    // ⚠️ v0.6.16 关键修复（issue #3 问题 D，issue 里没提到的真凶）：
-    // 客户端 5.8.3 把 accessToken/refreshToken/nickname/phoneNumber 以
-    // `{"$wbEncrypted":1,"envelope":".."}` AES-256-GCM 字段信封加密落盘；加密发生在
-    // 主进程 credential-protection 存储层（app.asar 的 JS 层 grep 不到 $wbEncrypted），
-    // 也就是说**客户端按信封格式读取**。而上面 decrypt_envelope_fields 是就地解密，
-    // 若直接序列化写回，文件里躺的是裸明文 token → 客户端判字段损坏 → 读不出登录态 →
-    // 表现为「切换报成功，登录账号毫无变化」。
-    // 因此写回前必须把敏感字段原样封回信封；做不到就中止，绝不写明文。
     let Some(af) = auth_file() else {
         return Err("未找到当前登录态文件".into());
     };
 
-    // 以登录态文件自身的既有形态为准决定是否加密（Windows 旧版是明文落盘，无需封装）
-    let was_sealed = std::fs::read_to_string(&af)
+    // v0.7.28：按目标快照与实况文件的形态组合决定处理：
+    //  - 两端都是信封（5.13.x 常态）→ **原样写回**，auth 逐字节不动，零解密零重封
+    //  - 明文快照 → 加密落盘 → 重封
+    //  - 信封快照 → 明文环境 → 解出明文再写
+    let live_sealed = std::fs::read_to_string(&af)
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("auth").and_then(|a| a.get("accessToken")).cloned())
         .map(|t| t.is_object() && t.get("$wbEncrypted").is_some())
         .unwrap_or(false);
 
-    if was_sealed {
+    if tok_sealed && !live_sealed {
+        wb_api::decrypt_envelope_fields(&mut out);
+    } else if !tok_sealed && live_sealed {
         if !wb_api::at_rest_seal_ready() {
             return Err(
                 "当前登录态是加密落盘格式（$wbEncrypted），但 Hub 取不到可用的本机 at-rest 密钥。\

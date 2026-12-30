@@ -12,6 +12,29 @@
 
 ---
 
+## v0.7.28（2026-12-30）— 🔐 对标社区最新方案：切号原样写回 / lastLogin 归一 / displayName 补全
+
+**背景**：官方 5.13.x 之后社区工具（workbuddy-shift 0.10.4、cc-switch 4.0.52、
+workbuddy-hub 0.1.35、ai-work-assistant 3.9.16）踩出的新坑一次性吸收：
+
+- **原样写回（workbuddy-shift 0.10.4）**：切换不再解密/重封 auth——目标快照的
+  $wbEncrypted 信封逐字节写回，零重加密差异、零 HTTP 刷新，避免触发服务端
+  token 重用检测（12153）。仅跨形态（明↔封）时才走解密/重封
+- **lastLogin 归一（workbuddy-shift 0.10.2）**：客户端按 `accounts[]` 里
+  `lastLogin=true` 的条目选当前账号；目标以外条目统一置 false，只留目标 true
+- **displayName 补全（workbuddy-hub 0.1.35 / 5.13.2 SchemaError 10000）**：
+  `displayName` 缺失/非 string|null 时补为 nickname（字符串）或 null
+
+（Windows 进程名 WorkBuddy-app.exe 已由 v0.7.26 社区 PR 覆盖，本版不重复。）
+
+**给用户的提醒（非代码）**：5.13.x 起同一账号 refresh token 只能在一处刷新——
+客户端在用 / 青龙签到 / 手动续期，任一方刷新会让其余方 RT 失效（12153 吊销）。
+青龙已改为刷新隔离（不自动 refresh，token 从账户中枢导入）。
+
+验证：cargo test 22 套件全过、clippy 0。
+
+---
+
 ## v0.7.27（2026-12-21）— 🚧 Windows 自定义安装位置：切换后客户端不重启（#17）
 
 社区 @findloner 报告并附补丁：WorkBuddy 5.13.2 装在非默认位置（如 `E:\Program\WorkBuddy`）时，
