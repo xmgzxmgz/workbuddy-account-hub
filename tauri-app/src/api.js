@@ -1358,3 +1358,79 @@ async function loadAuthPathReport() {
 }
 
 function refreshAll() { loadAll(); loadBuddy(); }
+
+// ===== v0.8.0：待办条 / 维护与工具（对标 workbuddy-shift 等社区能力）=====
+async function renderTodoBar() {
+  const el = $('todo-bar'); if (!el) return;
+  try {
+    const r = await invoke('todo_list');
+    const items = (r && r.items) || [];
+    el.innerHTML = items.slice(0, 4).map(it => {
+      const c = it.severity === 'err' ? 'var(--red)' : (it.severity === 'warn' ? 'var(--amber)' : 'var(--muted)');
+      return `<div style="font-size:11px;padding:3px 6px;margin-bottom:3px;border-left:2px solid ${c};opacity:.92;" title="${escapeHtml(it.hint || '')}">${escapeHtml(it.title)}</div>`;
+    }).join('') + (items.length > 4 ? `<div style="font-size:11px;opacity:.65;">…另有 ${items.length - 4} 项</div>` : '');
+  } catch (e) {}
+}
+async function prepLoginPage() {
+  if (!confirm('会先备份当前登录态，再清掉本地登录态并重启客户端显示登录页（不吊销服务端会话）。继续？')) return;
+  const r = await invoke('prepare_login_page').catch(e => ({ ok: false, error: String(e) }));
+  NotifyCenter.push(r && r.ok ? (r.message || '已重开登录页') : ('失败: ' + ((r && r.error) || '未知')), r && r.ok ? 'ok' : 'err');
+}
+async function exportVaultUI() {
+  const pass = prompt('设置导出加密口令（至少 4 位）：'); if (!pass) return;
+  const r = await invoke('export_vault', { pass }).catch(e => ({ ok: false, error: String(e) }));
+  if (r && r.ok) {
+    try { await navigator.clipboard.writeText(r.blob); NotifyCenter.push('账号库已导出并复制到剪贴板（口令加密）', 'ok'); }
+    catch (e) { const out = $('maint-out'); if (out) out.textContent = r.blob; NotifyCenter.push('已导出（剪贴板不可用，内容见设置页）', 'info'); }
+  } else NotifyCenter.push('导出失败: ' + ((r && r.error) || '未知'), 'err');
+}
+async function importVaultUI() {
+  const blob = prompt('粘贴导出的账号库 JSON：'); if (!blob) return;
+  const pass = prompt('输入导出时的口令：'); if (!pass) return;
+  const r = await invoke('import_vault', { pass, blob }).catch(e => ({ ok: false, error: String(e) }));
+  NotifyCenter.push(r && r.ok ? `导入完成：新增 ${r.imported} 个账号，跳过 ${r.skipped} 个（已存在不覆盖）` : ('导入失败: ' + ((r && r.error) || '未知')), r && r.ok ? 'ok' : 'err');
+  if (r && r.ok) { try { loadAll(); } catch (e) {} }
+}
+async function showStorageReport() {
+  const r = await invoke('storage_report').catch(e => null);
+  const out = $('maint-out'); if (!out || !r) return;
+  const mb = b => (b / 1048576).toFixed(1) + ' MB';
+  out.innerHTML = `快照 ${mb(r.vaultBytes)} · 历史 ${mb(r.historyBytes)} · 回收站 ${mb(r.trashBytes)}（${r.trashCount} 项）· 会话库 ${mb(r.workbuddyDbBytes)} · 合计 ${mb(r.totalBytes)} `
+    + '<button class="mini secondary" onclick="purgeTrashUI()">清空回收站</button>';
+}
+async function purgeTrashUI() {
+  if (!confirm('彻底删除回收站内容（含已删除的账号快照），不可恢复。继续？')) return;
+  const r = await invoke('purge_trash').catch(e => ({ ok: false, error: String(e) }));
+  NotifyCenter.push(r && r.ok ? `已清理回收站 ${r.removed} 项，释放 ${(r.bytes / 1048576).toFixed(1)} MB` : ('清理失败: ' + ((r && r.error) || '未知')), r && r.ok ? 'ok' : 'err');
+  showStorageReport();
+}
+async function checkUpdateNow() {
+  const r = await invoke('check_update').catch(e => ({ ok: false, error: String(e) }));
+  if (r && r.ok) NotifyCenter.push(r.hasUpdate ? `发现新版本 v${r.latest}（当前 ${r.current}）：${r.url}` : `已是最新版本（${r.current}）`, r.hasUpdate ? 'ok' : 'info');
+  else NotifyCenter.push('检查更新失败: ' + ((r && r.error) || '未知'), 'err');
+}
+async function checkMacPermissions() {
+  const r = await invoke('macos_permissions').catch(e => null);
+  if (!r) return;
+  const out = $('maint-out');
+  if (r.platform !== 'macos') { if (out) out.textContent = '权限检查仅 macOS 需要（当前：' + r.platform + '）'; return; }
+  if (out) out.innerHTML = `完全磁盘访问：${r.fullDiskAccess ? '✓ 已授权' : '✗ 未授权（可能读不到部分登录态/缓存）'} <button class="mini secondary" onclick="invoke('open_privacy_settings')">打开系统设置</button>`;
+  if (!r.fullDiskAccess) NotifyCenter.push('macOS 未授予「完全磁盘访问」，部分读写可能受限——已给出打开系统设置的按钮', 'warn');
+}
+async function toggleWrites() {
+  const c = toolsCfg();
+  const cur = c.allowWrites !== undefined ? !!c.allowWrites : true;
+  const next = !cur;
+  saveToolsCfg({ allowWrites: next });
+  await syncToolsJson();
+  NotifyCenter.push(next ? '写操作开关：已开启（签到/续期/探险/登录页准备可执行）' : '写操作开关：已关闭（只读模式：签到/续期/探险/登录页准备会被拒绝）', 'info');
+}
+
+// v0.8.0：前端错误落盘 + 启动检查更新 + 待办条定时刷新
+window.addEventListener('error', e => { try { invoke('log_frontend_error', { msg: 'error: ' + (e.message || '') + ' @' + (e.filename || '') + ':' + (e.lineno || 0) }); } catch (_) {} });
+window.addEventListener('unhandledrejection', e => { try { invoke('log_frontend_error', { msg: 'unhandledrejection: ' + String(e.reason) }); } catch (_) {} });
+setTimeout(() => { try { renderTodoBar(); } catch (e) {} }, 3500);
+setInterval(() => { try { renderTodoBar(); } catch (e) {} }, 30000);
+setTimeout(() => {
+  try { invoke('check_update').then(r => { if (r && r.ok && r.hasUpdate) NotifyCenter.push('发现新版本 v' + r.latest + '（当前 ' + r.current + '）：' + (r.url || ''), 'ok'); }).catch(() => {}); } catch (e) {}
+}, 7000);

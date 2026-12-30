@@ -186,6 +186,20 @@ async fn get_quota() -> Value {
 /// 登录态路径 + at-rest 加密能力诊断（issue #3「切换报成功但账号没变」一键取证）。
 /// 返回：候选文件清单（路径/大小/mtime/是否含 token/是否精确名）、最终选中的活跃文件、
 /// 以及 Hub 是否具备把敏感字段重新封装成 $wbEncrypted 信封的能力。
+fn hub_tools_cfg() -> Value {
+    std::fs::read_to_string(ops::vault_dir().join("tools.json")).ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| json!({}))
+}
+
+/// v0.8.0：写操作总开关（workbuddy-shift 思路：默认只读解密，写操作要显式开启）。
+/// tools.json 的 allowWrites=false 时，签到/续期/探险/登录页准备等写操作一律拒绝。
+fn writes_allowed() -> bool {
+    hub_tools_cfg().get("allowWrites").and_then(|x| x.as_bool()).unwrap_or(true)
+}
+
+const WRITE_DISABLED: &str = "WRITE_DISABLED:写操作总开关已关闭（只读模式）。请在设置里打开「写操作开关」后再试（签到/续期/探险/登录页准备等写操作需要它）";
+
 #[tauri::command]
 fn get_auth_path_report() -> Value {
     api::auth_path_report()
@@ -230,6 +244,111 @@ fn diagnostic_bundle() -> String {
     s
 }
 
+#[tauri::command]
+fn todo_list() -> Value { ops::todo_list(&ops::vault_dir()) }
+
+#[tauri::command]
+fn prepare_login_page() -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
+    match ops::prepare_login_page(&ops::vault_dir()) {
+        Ok(v) => v,
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+fn storage_report() -> Value { ops::storage_report(&ops::vault_dir()) }
+
+#[tauri::command]
+fn purge_trash() -> Value { ops::purge_trash(&ops::vault_dir()) }
+
+#[tauri::command]
+fn export_vault(pass: String) -> Value {
+    match ops::export_vault(&ops::vault_dir(), &pass) {
+        Ok(blob) => json!({ "ok": true, "blob": blob }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+fn import_vault(pass: String, blob: String) -> Value {
+    match ops::import_vault(&ops::vault_dir(), &pass, &blob) {
+        Ok(v) => v,
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+fn log_frontend_error(msg: String) -> Value { ops::log_frontend_error(&msg) }
+
+#[tauri::command]
+fn macos_permissions() -> Value {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let tcc = format!("{home}/Library/Application Support/com.apple.TCC/TCC.db");
+        let fda = std::fs::File::open(&tcc).is_ok();
+        json!({ "platform": "macos", "fullDiskAccess": fda })
+    }
+    #[cfg(not(target_os = "macos"))]
+    { json!({ "platform": std::env::consts::OS, "fullDiskAccess": true }) }
+}
+
+#[tauri::command]
+fn open_privacy_settings() -> Value {
+    #[cfg(target_os = "macos")]
+    {
+        let ok = std::process::Command::new("open")
+            .args(["x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"])
+            .status().map(|s| s.success()).unwrap_or(false);
+        json!({ "ok": ok })
+    }
+    #[cfg(not(target_os = "macos"))]
+    { json!({ "ok": false, "error": "仅 macOS" }) }
+}
+
+fn cmp_version(a: &str, b: &str) -> i32 {
+    let pa: Vec<u32> = a.split('.').filter_map(|s| s.parse().ok()).collect();
+    let pb: Vec<u32> = b.split('.').filter_map(|s| s.parse().ok()).collect();
+    for i in 0..pa.len().max(pb.len()) {
+        let x = *pa.get(i).unwrap_or(&0);
+        let y = *pb.get(i).unwrap_or(&0);
+        if x != y { return if x > y { 1 } else { -1 }; }
+    }
+    0
+}
+
+/// v0.8.0：自动更新检查——查 GitHub Releases latest，与当前版本比对。
+#[tauri::command]
+async fn check_update() -> Value {
+    let cur = env!("CARGO_PKG_VERSION");
+    let client = match reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).build() {
+        Ok(c) => c,
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    let url = "https://api.github.com/repos/xmgzxmgz/workbuddy-account-hub/releases/latest";
+    match client.get(url)
+        .header("User-Agent", "workbuddy-account-hub")
+        .header("Accept", "application/vnd.github+json")
+        .send().await
+    {
+        Ok(r) if r.status().is_success() => {
+            match r.json::<Value>().await {
+                Ok(v) => {
+                    let latest = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("")
+                        .trim_start_matches('v').to_string();
+                    let html = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    let has = !latest.is_empty() && cmp_version(&latest, cur) > 0;
+                    json!({ "ok": true, "current": cur, "latest": latest, "hasUpdate": has, "url": html })
+                }
+                Err(e) => json!({ "ok": false, "error": format!("解析 release 失败: {e}") }),
+            }
+        }
+        Ok(r) => json!({ "ok": false, "error": format!("GitHub HTTP {}", r.status()) }),
+        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+    }
+}
+
 /// 删除一个已保存的账号（失效账号清理）。
 /// 快照会被移到 vault/.trash/ 而非直接删除，可用 restore_account 还原。
 #[tauri::command]
@@ -271,6 +390,7 @@ async fn preflight_accounts() -> Value {
 /// 内部已做备份 / 当前账号保护 / 原子回写；失败返回原因，成功返回前后到期对比。
 #[tauri::command]
 async fn refresh_account(uid: String) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || match ops::refresh_account(&ops::vault_dir(), &uid) {
         Ok(r) => json!({ "ok": true, "result": r }),
         Err(e) => json!({ "ok": false, "error": e }),
@@ -281,6 +401,7 @@ async fn refresh_account(uid: String) -> Value {
 /// 强制跳过当前登录账号（客户端在跑时会和它抢同一个 refreshToken）。
 #[tauri::command]
 async fn refresh_all_accounts() -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let rows = ops::preflight_accounts(&vault);
@@ -358,6 +479,7 @@ async fn get_memory() -> Value {
 
 #[tauri::command]
 async fn do_checkin() -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         api::do_checkin()
     }).await
@@ -390,6 +512,7 @@ async fn buddy_config() -> Value {
 
 #[tauri::command]
 async fn buddy_depart(location_id: String) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         match ops::current_account_key().and_then(|k| growth_login_for(&vault, &k)) {
@@ -401,6 +524,7 @@ async fn buddy_depart(location_id: String) -> Value {
 
 #[tauri::command]
 async fn buddy_claim() -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         match ops::current_account_key().and_then(|k| growth_login_for(&vault, &k)) {
@@ -441,6 +565,7 @@ fn do_checkin_retry(login: &wb_api::LoginInfo) -> Value {
 /// 临近过期（#1）：token JWT exp 在 10m 内 → 标记 needs_refresh 并跳过（无刷新端点，提示重新登录）。
 #[tauri::command]
 async fn checkin_all() -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let accs = ops::list_accounts(&vault);
@@ -646,6 +771,7 @@ fn write_tools_json(cfg: String) -> Value {
 /// 不再依赖前端 setInterval——WebView 最小化/休眠时 JS 定时器会被节流，Rust 线程不会。
 #[tauri::command]
 fn auto_refresh_sweep(days: Option<i64>) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     let days = days.unwrap_or(7);
     let vault = ops::vault_dir();
     let cur = ops::current_account_key();
@@ -1139,6 +1265,7 @@ fn depart_one(login: &wb_api::LoginInfo, location_id: &str, uid: &str, nickname:
 /// 一键派出所有「已保存登录态」账号的宠物到同一地点（预检 + 三级计数）
 #[tauri::command]
 async fn buddy_all_depart(location_id: String) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let accs = ops::list_accounts(&vault);
@@ -1190,6 +1317,7 @@ fn claim_one(login: &wb_api::LoginInfo, uid: &str, nickname: &str) -> Value {
 /// 一键领取所有「已保存登录态」账号的宠物奖励（三级计数）
 #[tauri::command]
 async fn buddy_all_claim() -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let accs = ops::list_accounts(&vault);
@@ -1219,6 +1347,7 @@ async fn buddy_all_claim() -> Value {
 /// 单个账号：派出宠物到指定地点（用于全部账号表格里的逐行操作，含预检）
 #[tauri::command]
 async fn buddy_depart_for(uid: String, location_id: String) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let login = growth_login_for(&vault, &uid);
@@ -1232,6 +1361,7 @@ async fn buddy_depart_for(uid: String, location_id: String) -> Value {
 /// 单个账号：领取宠物奖励（用于全部账号表格里的逐行操作，含幂等预检）
 #[tauri::command]
 async fn buddy_claim_for(uid: String) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let login = growth_login_for(&vault, &uid);
@@ -1500,6 +1630,16 @@ pub fn run() {
             get_all,
             get_auth_path_report,
             diagnostic_bundle,
+            todo_list,
+            prepare_login_page,
+            storage_report,
+            purge_trash,
+            export_vault,
+            import_vault,
+            log_frontend_error,
+            macos_permissions,
+            open_privacy_settings,
+            check_update,
             delete_account,
             restore_account,
             list_ignored_accounts,

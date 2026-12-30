@@ -12,6 +12,34 @@
 
 ---
 
+## v0.8.0（2026-12-30）— 🚀 对标同类项目：待办 / 凭据归属 / 写操作总开关 / 自动回滚 / 登录页 / 导入导出 / 存储 / 更新 / 诊断
+
+吸收 workbuddy-shift / qoder-trae-workbuddy-switch / ai-work-assistant 的可取做法：
+
+1. **添加账号（登录页准备）**：`prepare_login_page` —— 先备份快照 → 优雅退出客户端 → 把活跃登录态移入
+   `.trash`（不吊销服务端会话）→ 重开登录页；登录后点「保存当前登录态」即可
+2. **凭据归属校验**：`credential-owner.json`（设备 id），续期前核对「凭据还归本机管」；
+   快照保存时写入归属，非本机 vault 拒绝续期（`CREDENTIAL_NOT_OWNED`）
+3. **写操作总开关**：`tools.json.allowWrites`（默认开）—— 关闭后签到/续期/探险/登录页准备等
+   写操作命令统一返回 `WRITE_DISABLED`（只读模式）
+4. **待办条**：`todo_list` 汇总「需要重新登录 / accessToken 将过期 / 快照 14 天未更新 / 客户端未运行」，
+   侧边栏顶部展示（含 hint）
+5. **切换后验失败自动回滚**：verify 线程检测到客户端身份未变/超时 → 原登录态写回 + 重启客户端，
+   记 `rollback` 事件
+6. **macOS 权限检测**：`macos_permissions` 检查完全磁盘访问 + `open_privacy_settings` 打开系统设置
+7. **自动更新检查**：`check_update`（GitHub Releases latest vs 当前版本），启动时静默检查 + 手动按钮
+8. **账号库导入导出**：`export_vault` / `import_vault`（口令派生 AES-256-GCM；导入不覆盖已有快照）
+9. **请求节奏**：探测限速 800ms + 0~400ms 抖动
+10. **存储管理**：`storage_report`（快照/历史/回收站/会话库/合计）+ `purge_trash`
+11. **前端错误落盘**：window error/unhandledrejection → `~/.workbuddy-account-hub/frontend-errors.log`（200KB 轮转）
+    （通知存档 100 条已有，未改）
+12. 设置页新增「维护与工具」折叠区：上述按钮 + 写操作开关
+
+新增单测：账号库导出/导入往返 + 错口令拒绝。cargo test 22 套件全过、clippy 0。
+说明：OAuth 扫码直登、多客户端支持、会话关联、用量统计 属独立大功能，本次未含。
+
+---
+
 ## v0.7.29（2026-12-30）— 🧹 十项优化：刷新源对齐 / 快照新鲜度 / 体检去副作用 / 诊断包 / 模块拆分
 
 一次收掉 10 项代码与工程优化（对标社区 + 自家实测）：

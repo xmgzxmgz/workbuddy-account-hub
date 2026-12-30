@@ -34,6 +34,8 @@ use db_key::Key;
 
 mod pinning;
 pub use pinning::*;
+mod extras;
+pub use extras::*;
 
 #[derive(Serialize)]
 pub struct AccountInfo {
@@ -922,6 +924,7 @@ pub fn snapshot_current(vault: &Path) -> Result<BackupMeta, String> {
     }
 
     cleanup_history(vault, &uid);
+    ensure_credential_owner(vault);
     Ok(meta)
 }
 
@@ -1364,6 +1367,8 @@ pub fn switch_account_full(
     if !src_auth.exists() {
         return Err("目标账号没有可用的登录态快照（auth.info 缺失），已中止切换。请先在官方客户端登录该账号，再点「保存当前登录态」".into());
     }
+    // v0.8.0：切换前抓一份原登录态字节，用于 verify 失败时自动回滚
+    let orig_auth_bytes: Option<Vec<u8>> = auth_file().and_then(|p| std::fs::read(&p).ok());
     switch_auth_to(vault, &src_auth, key)?;
 
     // 合并目标账号的登记表(entry_*.info)进当前 local_storage：让"当前账号身份"真正换成目标账号
@@ -1479,7 +1484,21 @@ pub fn switch_account_full(
         let key_c = key.to_string();
         let expect_uid = target_uid.clone();
         let t_launch = now_ms();
+        let orig_auth = orig_auth_bytes.clone();
         std::thread::spawn(move || {
+            // v0.8.0：verify 失败自动回滚（qoder-trae-workbuddy-switch 思路）——
+            // 把切换前抓的原登录态字节写回并重启客户端
+            let rollback = |elapsed_ms: u64, reason: &str| {
+                if let (Some(b), Some(af)) = (orig_auth.as_ref(), auth_file()) {
+                    if write_atomic(&af, &String::from_utf8_lossy(b)).is_ok() {
+                        let _ = launch_workbuddy();
+                        log_event(&vault_c, "rollback", &key_c, true, None, elapsed_ms,
+                                  &format!("{reason}；已自动回滚原账号登录态并重启客户端"));
+                        return;
+                    }
+                }
+                log_event(&vault_c, "verify", &key_c, false, None, elapsed_ms, reason);
+            };
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(125);
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
@@ -1491,14 +1510,13 @@ pub fn switch_account_full(
                             return;
                         }
                         if elapsed_ms > 95_000 {
-                            log_event(&vault_c, "verify", &key_c, false, None, elapsed_ms,
-                                      "客户端启动后登录身份与目标不一致（可能被客户端回退或吊销）");
+                            rollback(elapsed_ms, "客户端启动后登录身份与目标不一致（可能被客户端回退或吊销）");
                             return;
                         }
                     }
                 }
                 if std::time::Instant::now() > deadline {
-                    log_event(&vault_c, "verify", &key_c, false, None, elapsed_ms, "等待客户端上线超时（120s）");
+                    rollback(elapsed_ms, "等待客户端上线超时（120s）");
                     return;
                 }
             }
@@ -1576,6 +1594,11 @@ pub struct RefreshResult {
 ///
 /// 返回 Ok 表示「续期成功且已落盘」，任何一步失败都返回 Err 且不修改原快照。
 pub fn refresh_account(vault: &Path, uid: &str) -> Result<RefreshResult, String> {
+    // v0.8.0：凭据归属校验（workbuddy-shift credential-owner 思路）——vault 来自别的电脑时
+    // 其 refreshToken 已不归本机管，拒绝拿它续期，避免多机抢 RT 互相吊销。
+    if !credential_owner_ok(vault) {
+        return Err("CREDENTIAL_NOT_OWNED:凭据归属校验失败——vault 快照来自其他电脑（credential-owner.json 不匹配本机）。已拒绝续期，请在本机重新登录该账号。".into());
+    }
     let snap_auth = vault.join(uid).join("snapshot").join("auth.info");
     if !snap_auth.exists() {
         return Err("该账号没有登录态快照，无法续期".into());
@@ -2037,7 +2060,9 @@ fn guard_target(vault: &Path, key: &str) -> Result<(), String> {
         static LAST_PROBE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
         if let Ok(mut guard) = LAST_PROBE.lock() {
             if let Some(t) = *guard {
-                let min = std::time::Duration::from_millis(800);
+                // v0.8.0：请求节奏——基础 800ms + 0~400ms 伪随机抖动（workbuddy-shift 并发池+抖动 思路）
+                let jitter = now_ms() % 400;
+                let min = std::time::Duration::from_millis(800 + jitter);
                 if let Some(rem) = min.checked_sub(t.elapsed()) {
                     std::thread::sleep(rem);
                 }

@@ -631,6 +631,7 @@
     </div>
 
     <h3>已登记账号</h3>
+    <div id="todo-bar" style="margin:0 6px 8px;"></div>
     <div id="acc-list"><div class="empty">加载中…</div></div>
     <div style="margin:6px 6px 10px;display:flex;gap:8px;">
       <button class="mini" style="flex:1;justify-content:center;" onclick="saveCurrentLogin()" title="把官方客户端当前登录的账号登录态（含 token）保存到中枢，便于切换/备份"><svg class="ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h8l2 2v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3z"/><path d="M6 3v4h4V3M6 13v-3h4v3"/></svg> 保存当前登录态</button>
@@ -1118,6 +1119,19 @@
         <details style="font-size:11px;color:var(--muted);">
           <summary style="cursor:pointer;" onclick="if(!this.dataset.loaded){this.dataset.loaded='1';loadDiagnosticBundle();}">一键诊断包（贴 issue 用）</summary>
           <div id="set-diag" style="margin-top:6px;line-height:1.7;">点击展开以生成…</div>
+        </details>
+        <details style="font-size:11px;color:var(--muted);">
+          <summary style="cursor:pointer;">维护与工具（添加账号 / 账号库 / 存储 / 更新 / 权限）</summary>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+            <button class="mini" onclick="prepLoginPage()">添加账号（登录页）</button>
+            <button class="mini secondary" onclick="exportVaultUI()">导出账号库</button>
+            <button class="mini secondary" onclick="importVaultUI()">导入账号库</button>
+            <button class="mini secondary" onclick="showStorageReport()">存储占用 / 回收站</button>
+            <button class="mini secondary" onclick="checkUpdateNow()">检查更新</button>
+            <button class="mini secondary" onclick="checkMacPermissions()">macOS 权限</button>
+            <button class="mini secondary" onclick="toggleWrites()">写操作开关</button>
+          </div>
+          <div id="maint-out" style="margin-top:6px;line-height:1.7;word-break:break-all;"></div>
         </details>
         <details style="font-size:11px;color:var(--muted);">
           <summary style="cursor:pointer;" onclick="if(!this.dataset.loaded){this.dataset.loaded='1';loadIgnoredAccounts();}">已删除账号（可还原）</summary>

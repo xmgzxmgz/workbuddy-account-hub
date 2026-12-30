@@ -189,6 +189,18 @@ pub fn auth_field_string(v: &Value, key: &[u8; 32]) -> Result<Option<String>, St
     }
 }
 
+/// v0.8.0：口令 → 32 字节 AES-256 密钥（供账号库导出/导入用，加固定域分隔前缀）。
+pub fn passphrase_key(pass: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"wb-account-hub-vault-export-v1");
+    h.update(pass.as_bytes());
+    let d = h.finalize();
+    let mut k = [0u8; 32];
+    k.copy_from_slice(&d);
+    k
+}
+
 /// 明文字符串 → `{"$wbEncrypted":1,"envelope":".."}` 字段信封（解密的逆运算）。
 ///
 /// 逐字节对齐官方客户端落盘格式（实测自 5.8.3 真实文件）：
@@ -233,6 +245,15 @@ pub fn encrypt_field(plain: &str, key: &[u8; 32]) -> Result<Value, String> {
     });
     let env_b64 = b64_encode(env.to_string().as_bytes());
     Ok(serde_json::json!({ "$wbEncrypted": 1, "envelope": env_b64 }))
+}
+
+/// v0.8.0：返回「内层信封对象」（keyId/nonce/authTag/ciphertext），供账号库导出存盘；
+/// 对应解密用 `decrypt_envelope(&inner, key)`。
+pub fn seal_inner(plain: &str, key: &[u8; 32]) -> Result<Value, String> {
+    let outer = encrypt_field(plain, key)?;
+    let b64 = outer.get("envelope").and_then(|x| x.as_str()).ok_or("encrypt_field 无 envelope")?;
+    let bytes = b64_decode(b64).ok_or("envelope base64 解码失败")?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("envelope 解析失败: {e}"))
 }
 
 /// 自检：加密 → 解密往返，确认本机密钥与官方信封格式可用。
