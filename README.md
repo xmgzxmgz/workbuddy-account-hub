@@ -4,13 +4,15 @@
 
 **切换前请保存工作。** 切换会重启 WorkBuddy。默认开启会话跟随，可能搬移会话和自动化归属；可在确认框中按次关闭，或在偏好设置中更改默认值。
 
-### 0.10.0 工作台
+### 0.11.0 工作台
 
 - 「全部账户」支持本机别名、标签、星标、类型筛选、余额与到期排序。点击账户进入详情。
 - 「待处理」汇总登录异常、缺少快照和临期积分。「已保存」只代表有登录快照，不代表在线验证通过。
 - 「用量分析」按日期、模型和账户查看本地 Token 用量。「备份与恢复」查看历史和还原已移除的账户。
-- 「更多工具」保留进阶功能。工作台隐私模式隐藏姓名和标识，不隐藏余额或扫码二维码；进入旧版工具前需关闭隐私模式。
-- 开发验证：在 `tauri-app` 执行 `npm ci`、`node tests/workspace.mjs`、`node tests/smoke.mjs`（需要 Chrome 或 Chromium），以及 `cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib --locked`。
+- 「会话管理」支持历史筛选、导出、关联、复制和 AI 记忆。「模型与连接」管理自定义 API 和本机网关。
+- 「账户维护」包含登录检查、续期、通知与额度明细。「签到与成长」提供签到、任务、旅行与能量操作。「客户端与诊断」提供安装状态、手动修复和操作记录。
+- 隐私模式隐藏账户名、会话标题和记忆正文，不隐藏余额或扫码二维码。
+- 开发验证：在 `tauri-app` 执行 `npm ci`、`node tests/workspace.mjs`（需要 Chrome 或 Chromium），以及 `cargo test --manifest-path src-tauri/Cargo.toml --workspace --lib --bins --locked`。
 
 [![GitHub](https://img.shields.io/badge/GitHub-xmgzxmgz%2Fworkbuddy--account--hub-blue?logo=github)](https://github.com/xmgzxmgz/workbuddy-account-hub)
 [![Tauri 2](https://img.shields.io/badge/Framework-Tauri%202-blueviolet)](https://tauri.app/)
@@ -262,8 +264,7 @@ workbuddy-account-hub/
 │   ├── src/                    # 前端（HTML + JS，无框架，原生 WebView，内嵌 exe）
 │   │   ├── index.html          # 账户工作台入口
 │   │   ├── workspace.js / workspace.css
-│   │   ├── advanced.html       # 旧版进阶工具
-│   │   └── main.js             # 渲染 / 交互 / 轮询 / 全局隐私 / 脱敏
+│   │   └── center.js           # 工具分页与操作
 │   └── src-tauri/              # Rust workspace
 │       ├── crates/wb_api/      # 官方接口封装（计费三接口/签到/能量盲盒/宠物旅行/模型/环境）
 │       ├── crates/account_ops/ # 登录态扫描 / 快照 / 切换 / 置顶迁移 / 预检续期
@@ -279,7 +280,7 @@ workbuddy-account-hub/
 - **前端**：原生 JS + Tauri WebView，无 React/Vue 依赖（够用）
 - **后端**：Rust workspace（`wb_api` 接口层 + `account_ops` 账户操作层）+ reqwest blocking + rustls-tls
 - **打包**：`tauri build` + GitHub Actions 自动出 Win / Mac 产物
-- **数据源**：本机登录态 + `~/.workbuddy/models.json` + 本地 `workbuddy.db`（只读）
+- **数据源**：本机登录态、`~/.workbuddy/models.json` 和 `workbuddy.db`。统计查询只读；会话跟随、复制、同步及手动修复可能修改数据库。
 - **安全**：切换/快照/读写均在本地完成，不主动上传任何凭证
 
 ---

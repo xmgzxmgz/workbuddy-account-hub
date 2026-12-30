@@ -36,7 +36,11 @@ const pages = {
   alerts: ["待处理", "circle-alert"],
   usage: ["用量分析", "chart-no-axes-column"],
   backup: ["备份与恢复", "archive"],
-  tools: ["更多工具", "wrench"],
+  conversations: ["会话管理", "panels-top-left"],
+  models: ["模型与连接", "wrench"],
+  maintenance: ["账户维护", "shield-check"],
+  benefits: ["签到与成长", "calendar-check"],
+  tools: ["客户端与诊断", "monitor"],
 };
 let page = "all",
   accounts = [],
@@ -118,6 +122,8 @@ function health(a) {
   const s = states[a.key] || {};
   if (!a.has_snapshot) return "未保存";
   if (s.pause_until > Date.now()) return "暂停切换";
+  if (s.state === "revoked") return "需重新登录";
+  if (s.state === "expired") return "登录已过期";
   if (s.needs_review) return "待复核";
   if (["revoked", "expired", "no_login", "error", "unknown"].includes(s.state))
     return "需验证";
@@ -145,8 +151,14 @@ function render() {
   $("current").hidden = page !== "all";
   $("count").textContent = "";
   if (list) renderList();
-  else
-    renderPanel(++revision).catch(() => notice("读取失败，请重新加载。", true));
+  else {
+    const id = ++revision;
+    renderPanel(id).catch(() => {
+      if (id === revision)
+        $("content").innerHTML =
+          empty("读取失败，请重新加载。") + btn("reload", "重试");
+    });
+  }
 }
 function renderList() {
   const cur = accounts.find((a) => a.key === current);
@@ -182,7 +194,12 @@ function renderList() {
   );
   $("count").textContent = rows.length;
   $("content").innerHTML =
-    (page === "alerts" ? btn("probe", "检查登录状态", "shield-check") : "") +
+    (page === "alerts"
+      ? toolbar(
+          btn("probe", "检查登录状态", "shield-check"),
+          btn("maintenance", "前往维护"),
+        )
+      : "") +
     (rows.length
       ? '<div class="entry head"><span></span><span>账户</span><span>可用余额</span><span>状态</span><span>操作</span><span></span></div>' +
         rows
@@ -239,6 +256,19 @@ async function reload() {
       const r = await call("quota_all");
       if (id !== generation) return;
       quota = new Map(r.results.map((x) => [x.key || x.uid, x]));
+      for (const a of accounts) {
+        const v = balance(a).value;
+        if (!Number.isFinite(v)) continue;
+        const key = "wbah_trend_" + a.key,
+          history = read(key);
+        const rows = Array.isArray(history)
+          ? history.filter((x) => x.date !== dayKey())
+          : [];
+        rows.push({ date: dayKey(), ts: Date.now(), remain: v });
+        try {
+          localStorage.setItem(key, JSON.stringify(rows.slice(-90)));
+        } catch {}
+      }
     }
     $("sync").textContent =
       "更新于 " +
@@ -255,6 +285,7 @@ async function reload() {
     if (id === generation) {
       loading = false;
       if (["all", "stars", "alerts"].includes(page)) renderList();
+      else if (page === "maintenance") render();
     }
   }
 }
@@ -286,11 +317,12 @@ function detail(a) {
           ),
         )
         .join("") +
+      balanceTrend(a) +
       (a.token_exp_ms ? pair("快照凭证到期", date(a.token_exp_ms)) : "") +
       (states[a.key]?.last_verified
         ? pair(
             "最近检查",
-            esc(states[a.key].state) +
+            esc(stateNames[states[a.key].state] || "未确认") +
               " · " +
               date(states[a.key].last_verified),
           )
@@ -322,17 +354,18 @@ async function switchTo(a, allow) {
     await reload();
     return;
   }
+  const baseline = await call("switch_overview");
+  if (baseline.key && baseline.key !== current) {
+    notice("当前账户发生变化，请重试。", true);
+    return;
+  }
+  let result;
   try {
-    const result = await call("switch_account", {
+    result = await call("switch_account", {
       uid: a.key,
       allowUnverifiedWrite: allow,
       migrateSessions: follow,
     });
-    if (!result.restart_workbuddy) {
-      notice("已写入，请检查 WorkBuddy 是否成功重启。", true);
-      await reload();
-      return;
-    }
   } catch (e) {
     const msg = String(e);
     if (!allow && msg.startsWith("UNVERIFIED_WRITE:")) {
@@ -348,18 +381,55 @@ async function switchTo(a, allow) {
     notice(
       reason ||
         (/未能完全退出|still running/.test(msg)
-          ? "请先退出 WorkBuddy，再重试。"
+          ? "WorkBuddy 尚未退出，未切换账户。请等待正在执行的任务完成，再重试。"
           : "切换未完成，请检查客户端与备份。"),
       true,
     );
     await reload();
     return;
   }
-  await delay(1500);
+  notice("正在核对登录身份和会话归属…");
+  if (result.restart_workbuddy) await delay(1500);
+  let actual = await call("switch_overview");
+  for (
+    let n = 0;
+    result.restart_workbuddy && actual.running === false && n < 10;
+    n++
+  ) {
+    await delay(900);
+    actual = await call("switch_overview");
+  }
   const after = await call("list_accounts");
-  if (after.current_key === a.key) {
+  const from = before.accounts.find((x) => x.key === current)?.uid;
+  const original = baseline.counts?.[from]?.total || 0;
+  const target = baseline.counts?.[a.uid]?.total || 0;
+  const moved = follow && from && from !== a.uid && !result.copied;
+  const failed =
+    moved &&
+    original > 0 &&
+    ((actual.counts?.[a.uid]?.total || 0) < original + target ||
+      result.moved_sessions < original);
+  if (result.warning || failed)
+    notice("会话或置顶状态未完整迁移，请核对备份。", true);
+  else if (result.restart_workbuddy && actual.running === false)
+    notice("客户端尚未启动，请检查客户端路径。", true);
+  else if (
+    after.current_key === a.key &&
+    (!actual.key || actual.key === a.key)
+  ) {
     edit(a, { last: Date.now() });
-    notice("本机登录记录已核对：" + name(a));
+    notice(
+      "本机登录记录已核对：" +
+        name(a) +
+        (result.moved_sessions != null && follow
+          ? " · " +
+            (result.copied ? "复制" : "迁移") +
+            " " +
+            result.moved_sessions +
+            " 条会话"
+          : "") +
+        (result.restart_workbuddy ? "" : " · 客户端未运行"),
+    );
   } else notice("切换后本机登录记录与目标不符，请检查客户端。", true);
   await reload();
 }
@@ -377,7 +447,9 @@ async function renderPanel(id) {
       [7, 14, 30]
         .map((n) => btn("days" + n, n + " 天", "", days === n ? "primary" : ""))
         .join("") +
-      "</div>" +
+      btn("hub:official", "官方积分") +
+      btn("hub:usageExport", "导出统计") +
+      "</div><div id=official></div>" +
       `<div class="metric">${num(r.totalTokens)} <small>Token · ${num(r.usageSessions)} 个有用量的会话</small></div>` +
       (r.totalTokens
         ? `<div class="chart">${r.daily.map((d) => `<div style="height:${(100 * d.tokens) / max}%" title="${esc(d.date)} · ${num(d.tokens)}"></div>`).join("")}</div><div class="flex muted">${esc(r.daily[0]?.date)}<span class="grow"></span>${esc(r.daily.at(-1)?.date)}</div>`
@@ -410,7 +482,12 @@ async function renderPanel(id) {
     if (id !== revision) return;
     trash = removed;
     view.innerHTML =
-      btn("backupAll", "备份全部账户", "archive", "primary") +
+      toolbar(
+        btn("backupAll", "备份全部账户", "archive", "primary"),
+        btn("hub:exportVault", "加密导出"),
+        btn("hub:importVault", "导入账户"),
+        btn("hub:storage", "存储空间"),
+      ) +
       "<h3>本机备份</h3>" +
       (items
         .map((x) => {
@@ -439,23 +516,7 @@ async function renderPanel(id) {
           ),
         )
         .join("") || empty("回收站为空"));
-  } else {
-    view.innerHTML = [
-      ["probe", "检查登录状态", "shield-check"],
-      ["checkin", "全部账户签到", "calendar-check"],
-      ["advanced-stats", "官方积分与会话关联", "chart-no-axes-column"],
-      ["advanced-tools", "模型与自动化", "wrench"],
-      ["advanced-health", "诊断与修复", "circle-alert"],
-      ["advanced-memory", "AI 记忆", "archive"],
-      ["advanced-pet", "宠物", "star"],
-      ["advanced-settings", "客户端与数据设置", "settings-2"],
-    ]
-      .map(
-        ([a, t, i]) =>
-          `<div class="pair">${btn(a, t, i, "flat")}${icon("chevron-right")}</div>`,
-      )
-      .join("");
-  }
+  } else await renderCenter(id);
 }
 function stopQR() {
   const old = session;
@@ -519,6 +580,7 @@ async function qrLogin(cn) {
 }
 async function action(k, a) {
   if (k === "close") {
+    pendingAction = null;
     dismiss();
     return;
   }
@@ -588,6 +650,7 @@ async function action(k, a) {
     return;
   }
   if (k in pages) {
+    centerTab = "";
     page = k;
     $("search").value = "";
     $("kind").value = "";
@@ -597,14 +660,7 @@ async function action(k, a) {
     render();
     return;
   }
-  if (k.startsWith("advanced-")) {
-    if (prefs.private) {
-      notice("旧版工具不支持隐私模式，请先关闭隐私模式。", true);
-      return;
-    }
-    location.replace("advanced.html#" + k.slice(9));
-    return;
-  }
+  if (k.startsWith("hub:")) return centerAction(k.slice(4));
   if (k.startsWith("days")) {
     days = Number(k.slice(4));
     render();
@@ -644,6 +700,10 @@ async function action(k, a) {
   notice();
   try {
     if (k === "go" || k === "retry") return await switchTo(a, k === "retry");
+    if (k === "reload" && !["all", "stars", "alerts"].includes(page)) {
+      render();
+      return;
+    }
     if (k === "reload") return await reload();
     dismiss();
     if (k === "removeNow" && a.key !== current) {
@@ -661,7 +721,9 @@ async function action(k, a) {
     }
     if (k === "checkinNow") {
       notice("签到中…");
-      const { summary: s } = await call("checkin_all");
+      const batch = await call("checkin_all");
+      const s = batch.summary;
+      recordCheckins(batch.results);
       notice(`签到成功 ${s.ok} · 跳过 ${s.skipped} · 失败 ${s.fail}`, !!s.fail);
       await reload();
     }

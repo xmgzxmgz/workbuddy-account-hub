@@ -862,16 +862,14 @@ fn is_field_envelope(v: &Value) -> bool {
         && v.get("scheme").is_none()
 }
 
-/// 解密黑匣子日志（v0.6.11）：hub 冷启动首次解密偶发失败且无法从外部复现
-/// （python 同命令同环境并发均 100% 成功），故把每次 worker 调用的完整现场落盘，
-/// 路径：<hub exe 同目录>/decrypt_debug.log（含候选列表/spawn 错误/退出码/stdout·stderr 尾部/耗时）。
-fn dbg_log(msg: &str) {
-    let Some(exe) = std::env::current_exe().ok()
-        .and_then(|p| p.parent().map(|d| d.join("decrypt_debug.log")))
-    else { return; };
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(exe) {
-        let _ = writeln!(f, "[{}] {}", chrono::Local::now().format("%m-%d %H:%M:%S%.3f"), msg);
+// 不向应用包写入日志；调试模式只允许固定事件名，禁止输出调用参数和响应。
+fn dbg_log(_msg: &str) {
+    #[cfg(debug_assertions)]
+    for event in ["spawn FAILED", "BAD-STDOUT", "NONZERO", "TIMEOUT/WAIT-ERR"] {
+        if _msg.starts_with(event) {
+            eprintln!("workbuddy worker: {event}");
+            break;
+        }
     }
 }
 

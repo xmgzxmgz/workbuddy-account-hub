@@ -66,6 +66,9 @@ pub struct AccountInfo {
 
 #[derive(Serialize)]
 pub struct SwitchResult {
+    pub moved_sessions: i64,
+    pub copied: bool,
+    pub warning: bool,
     pub restart_required: bool,
     pub restart_workbuddy: bool,
     pub aggregate_id: String,
@@ -545,18 +548,6 @@ fn snapshot_freshness(vault: &Path, key: &str) -> (Option<i64>, Option<i64>) {
 pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
     // 先把历史遗留的「裸 uid 目录装着企业版快照」改名，否则会被误判为个人版并互相覆盖
     migrate_legacy_snapshots(vault);
-    // 顺带保洁（幂等）：history 只留最近 20 份、回收站清 30 天前的
-    cleanup_vault(vault);
-    // spaces Watcher（v0.6.36，issue #6）：官方客户端自己切换（不经 Hub）时 spaces
-    // 不跟随 sessions 归并——每次 Hub 启动检测归属不一致就静默修一次（幂等、只碰活行）。
-    if let Some(uid) = current_uid() {
-        if let Some(db) = workbuddy_db_path() {
-            // 只在归属确实不一致时才写库（避免每次启动都开事务）
-            if let Ok(needs) = spaces_need_repair(&db, &uid) {
-                if needs { let _ = repair_spaces(&db, &uid); }
-            }
-        }
-    }
     let cur_key = current_account_key();
     let mut order: Vec<String> = Vec::new();                 // 账号键
     let mut seen = std::collections::HashSet::new();
@@ -578,8 +569,9 @@ pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
 
     // 1) 合并所有登记表（登记表只有 uid、没有 enterpriseId → 只能代表个人版）
     //    仅当这个 uid 还没有任何 key 时才占位，否则会多出一个「幽灵个人版」条目。
+    let saved_keys = vault_account_keys(vault);
     for (uid, nick) in find_registry() {
-        let already = order.iter().any(|k| parse_key(k).0 == uid);
+        let already = order.iter().chain(saved_keys.iter()).any(|k| parse_key(k).0 == uid);
         if already { continue; }
         let key = uid.clone();
         if seen.insert(key.clone()) {
@@ -592,7 +584,7 @@ pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
     }
 
     // 2) vault 兜底：登记表里没有的已快照账号也补进来（可切换）
-    for key in vault_account_keys(vault) {
+    for key in saved_keys {
         if seen.insert(key.clone()) {
             let (uid, _eid) = parse_key(&key);
             uid_of.insert(key.clone(), uid.to_string());
@@ -1342,7 +1334,9 @@ pub fn switch_account_full(
             let ts = chrono_now();
             let hist_dest = vault.join(cur_key.as_deref().unwrap_or("")).join("history").join(&ts);
             std::fs::create_dir_all(&hist_dest).map_err(|e| e.to_string())?;
-            let _ = take_snapshot_to(cid, &hist_dest);
+            if !take_snapshot_to(cid, &hist_dest)?.auth_included {
+                return Err("未备份到源账户登录态，切换中止".into());
+            }
             // 额外备份会话库 workbuddy.db（搬迁前兜底，便于一键回滚会话归属）。
             // 备份失败必须中止——接下来要改写该库，没有备份就没有回滚点。
             if let Some(db) = workbuddy_db_path() {
@@ -1366,7 +1360,7 @@ pub fn switch_account_full(
                     let _ = std::fs::copy(&auth_src, snap_dest.join("auth.info"));
                 }
             }
-            cleanup_history(vault, cid);
+            // 保留所有切换前历史，避免往返测试导致原有备份轮转。
         }
     }
 
@@ -1415,7 +1409,7 @@ pub fn switch_account_full(
             // v0.7.15：切到**国际版**时改用「复制」语义。
             // 国内/国际是两套互不通用的网关，用户常需「带历史去国际版，之后再切回国内」；
             // 搬移会让源账号永久看不到这些对话，复制则给目标插新 id 副本，源行一行不动。
-            let to_intl = account_region(vault, key) == "intl";
+            let to_intl = account_region(vault, key) == "global";
             if to_intl {
                 match copy_sessions_to_user_id(cid, &target_uid) {
                     Ok((sc, sf)) => {
@@ -1446,15 +1440,9 @@ pub fn switch_account_full(
     // 官方 5.11.2 切换时只把 sessions.user_id 归并到当前账号，spaces 不跟随 →
     // 输入框「选择分组」下拉按 user_id 过滤后恒为空。这里在切换后顺手对齐
     // （旧客户端没有 spaces 表则自动跳过）。失败不阻断切换。
-    let spaces_fix = match workbuddy_db_path() {
-        Some(db) => repair_spaces(&db, &target_uid).unwrap_or_else(|e| json!({ "ok": false, "error": e })),
-        None => json!({ "ok": true, "skipped": true, "reason": "未找到 workbuddy.db" }),
-    };
-
-    // 会话置顶（Pinned）状态迁移：把渲染层 localStorage 里 `u:<旧uid>` 键复制为 `u:<新uid>`。
-    // best-effort：失败时仅记录警告，不阻断账号切换（置顶丢失只是体验问题，可手动重新置顶）。
+    // 全库修复只允许手动触发，普通切换不改其他账户。
     if let Some(cid) = &cur_uid {
-        if *cid != target_uid {
+        if migrate_sessions && *cid != target_uid {
             if let Err(e) = migrate_renderer_pin_state(cid, &target_uid) {
                 pin_warn = Some(e);
             }
@@ -1490,7 +1478,7 @@ pub fn switch_account_full(
     if was_running {
         let vault_c = vault.to_path_buf();
         let key_c = key.to_string();
-        let expect_uid = target_uid.clone();
+        let expect_key = key.to_owned();
         let t_launch = now_ms();
         let orig_auth = orig_auth_bytes.clone();
         std::thread::spawn(move || {
@@ -1512,8 +1500,8 @@ pub fn switch_account_full(
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 let elapsed_ms = now_ms().saturating_sub(t_launch);
                 if elapsed_ms > 20_000 && is_workbuddy_running() {
-                    if let Some(uid) = current_uid() {
-                        if uid == expect_uid {
+                    if let Some(uid) = current_account_key() {
+                        if uid == expect_key {
                             log_event(&vault_c, "verify", &key_c, true, None, elapsed_ms, "");
                             return;
                         }
@@ -1532,8 +1520,11 @@ pub fn switch_account_full(
     }
 
     Ok(SwitchResult {
+        moved_sessions: migrated_sessions,
+        copied: is_copy_mode,
+        warning: pin_warn.is_some(),
         restart_required: true,
-        restart_workbuddy: true,
+        restart_workbuddy: was_running,
         aggregate_id: String::new(),
         message: {
             let session_note = if is_copy_mode {
@@ -1552,16 +1543,6 @@ pub fn switch_account_full(
             );
             if let Some(w) = &pin_warn {
                 m.push_str(&format!("（⚠️ 会话置顶状态迁移未完成: {w}）"));
-            }
-            // issue #6：分组空间修复摘要（旧客户端 skipped，不打扰）
-            if spaces_fix.get("skipped").is_none() {
-                let a = spaces_fix.get("aligned").and_then(|x| x.as_u64()).unwrap_or(0);
-                let mm = spaces_fix.get("dup_merged").and_then(|x| x.as_u64()).unwrap_or(0);
-                let rr = spaces_fix.get("session_redirected").and_then(|x| x.as_u64()).unwrap_or(0);
-                let aa = spaces_fix.get("automations_aligned").and_then(|x| x.as_u64()).unwrap_or(0);
-                if a > 0 || mm > 0 || rr > 0 || aa > 0 {
-                    m.push_str(&format!("；分组空间已对齐（归属 {a}、合并重名 {mm}、重定向会话 {rr}、任务归位 {aa}）"));
-                }
             }
             // v0.7.17：把"清掉了几份客户端状态别名"透出来，方便确认防掉登录是否生效
             if sidecar_removed > 0 {
@@ -2262,23 +2243,6 @@ pub fn restore_account(vault: &Path, uid: &str) -> Result<Value, String> {
     Ok(json!({ "uid": uid, "restored": restored }))
 }
 
-/// 检测 spaces 归属是否与当前登录 uid 一致（表不存在 → false，即无需修复）
-fn spaces_need_repair(db: &Path, uid: &str) -> Result<bool, String> {
-    let conn = Connection::open(db).map_err(|e| format!("打开 workbuddy.db 失败: {e}"))?;
-    let has: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='spaces'", [], |r| r.get(0))
-        .unwrap_or(0);
-    if has == 0 { return Ok(false); }
-    let mismatched: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM spaces WHERE deleted_at = -1 AND user_id != ?1",
-            [uid],
-            |r| r.get(0),
-        )
-        .map_err(|e| format!("查询 spaces 失败: {e}"))?;
-    Ok(mismatched > 0)
-}
-
 /// 修复「分组空间」归属（issue #6）：官方 5.11.2 切换账号时只把 `sessions.user_id`
 /// 归并到当前账号，`spaces` 不跟随 —— 导致输入框「选择分组」下拉按
 /// `user_id = 当前账号` 过滤后恒为空（表现为"分组全没了"）。issue 反馈者给了
@@ -2463,50 +2427,57 @@ pub fn migrate_sessions_user_id(from_uid: &str, to_uid: &str) -> Result<(i64, i6
     // 兜底：若 WorkBuddy 仍残留锁，等待而非立即失败（配合 quit_workbuddy 轮询退出，基本不会触发）
     let _ = conn.execute("PRAGMA busy_timeout=8000", []);
 
-    // 会话归属改写（核心诉求：切账号，会话跟着过去）
-    let s_changed = conn
-        .execute(
-            "UPDATE sessions SET user_id = ?1 WHERE user_id = ?2",
-            [to_uid, from_uid],
-        )
-        .map_err(|e| format!("更新 sessions.user_id 失败: {e}"))?;
+    transfer_ownership(&conn, from_uid, to_uid)
+}
 
-    // 自动化归属改写（失败不致命，仍尝试继续）
-    let a_changed = conn
-        .execute(
-            "UPDATE automations SET owner_user_id = ?1 WHERE owner_user_id = ?2",
-            [to_uid, from_uid],
-        )
-        .unwrap_or(0);
+fn transfer_ownership(conn: &Connection, from: &str, to: &str) -> Result<(i64, i64), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut counts = [0; 5];
+    for (i, (table, owner)) in [
+        ("sessions", "user_id"), ("automations", "owner_user_id"),
+        ("automation_delivery_outbox", "owner_user_id"), ("memory", "user_id"),
+        ("spaces", "user_id"),
+    ].iter().enumerate() {
+        if i != 0 && !tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [table], |r| r.get::<_,bool>(0)).map_err(|e| e.to_string())? {
+            continue;
+        }
+        counts[i] = tx.execute(&format!("UPDATE {table} SET {owner} = ?1 WHERE {owner} = ?2"), [to, from])
+            .map_err(|e| format!("更新 {table} 失败: {e}"))? as i64;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((counts[0], counts[1]))
+}
 
-    // 自动化投递记录归属改写（不存在该表则忽略）
-    let _ = conn.execute(
-        "UPDATE automation_delivery_outbox SET owner_user_id = ?1 WHERE owner_user_id = ?2",
-        [to_uid, from_uid],
-    );
+#[test]
+fn transfer_is_scoped_and_atomic() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE sessions(user_id TEXT);
+        INSERT INTO sessions VALUES ('a'),('c');
+        CREATE TABLE spaces(user_id TEXT CHECK(user_id != 'b'));
+        INSERT INTO spaces VALUES ('a');").unwrap();
+    assert!(transfer_ownership(&db, "a", "b").is_err());
+    db.execute_batch("DROP TABLE spaces").unwrap();
+    assert_eq!(transfer_ownership(&db, "a", "b").unwrap(), (1, 0));
+    assert_eq!(transfer_ownership(&db, "c", "d").unwrap(), (1, 0));
+}
 
-    // 用户记忆库归属改写（不存在该表则忽略）
-    let _ = conn.execute(
-        "UPDATE memory SET user_id = ?1 WHERE user_id = ?2",
-        [to_uid, from_uid],
-    );
-
-    // 分组空间归属改写（issue #10 现象二）
-    //
-    // 症状：sessions 跟着走了、spaces 全挂在旧 uid 下 → 客户端按当前 uid 过滤分组时
-    // 下拉恒为空，那批带 space_id 的会话在分组视图里看不到，用户感知就是「对话没带过来」。
-    //
-    // 为什么不只依赖切换后的 repair_spaces()：
-    //   1. repair_spaces 只在 switch_account 成功时被调用；一旦切换中途报错就整段跳过
-    //   2. 它做的是「所有活跃 space 全归当前 uid」，语义比这里更宽 —— 迁移只该动本账号的
-    // 这里只把 from_uid 名下的转过去，与 sessions 的迁移口径保持一致（不会误抢别人的分组）。
-    // 旧客户端（5.11.2 之前）没有 spaces 表 → 忽略错误。
-    let _ = conn.execute(
-        "UPDATE spaces SET user_id = ?1 WHERE user_id = ?2",
-        [to_uid, from_uid],
-    );
-
-    Ok((s_changed as i64, a_changed as i64))
+pub fn switch_overview() -> Value {
+    let mut counts = serde_json::Map::new();
+    let db = workbuddy_db_path().and_then(|p| Connection::open_with_flags(
+        p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok());
+    if let Some(conn) = db {
+        if let Ok(mut stmt) = conn.prepare("SELECT user_id, COUNT(*), SUM(deleted_at IS NULL)
+            FROM sessions GROUP BY user_id") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_,String>(0)?,
+                r.get::<_,u64>(1)?, r.get::<_,u64>(2)?))) {
+                for (key, total, visible) in rows.flatten() {
+                    counts.insert(key, json!({"total":total,"visible":visible}));
+                }
+            }
+        }
+    }
+    json!({"running":is_workbuddy_running(), "key":current_account_key(), "counts":counts})
 }
 
 // ---------------------------------------------------------------------------
@@ -2722,10 +2693,10 @@ fn clean_auth_sidecars(dir: Option<&Path>, _uid: &str) -> usize {
 fn collect_vault_accounts(vault: &Path) -> Vec<serde_json::Value> {
     let mut best: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let consider = |acc: &serde_json::Value, best: &mut std::collections::HashMap<String, serde_json::Value>| {
-        if let Some(u) = acc.get("uid").and_then(|x| x.as_str()) {
+        if let Some(u) = key_of_account(acc) {
             if u.is_empty() { return; }
             let n = acc.as_object().map(|o| o.len()).unwrap_or(0);
-            let better = match best.get(u) {
+            let better = match best.get(&u) {
                 None => true,
                 Some(cur) => n > cur.as_object().map(|o| o.len()).unwrap_or(0),
             };
@@ -2764,7 +2735,7 @@ fn normalize_switch_doc(out: &mut Value, target_uid: &str) {
     }
     if let Some(arr) = out.get_mut("allAccounts").and_then(|v| v.as_array_mut()) {
         for a in arr.iter_mut() {
-            let is_target = a.get("uid").and_then(|u| u.as_str()) == Some(target_uid);
+            let is_target = key_of_account(a).as_deref() == Some(target_uid);
             if let Some(o) = a.as_object_mut() { o.insert("lastLogin".into(), json!(is_target)); }
         }
     }
@@ -2835,7 +2806,7 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
 
     // 目标账号在快照 allAccounts 中的完整条目（带真实昵称等）
     let target_entry = target.get("allAccounts").and_then(|a| a.as_array())
-        .and_then(|arr| arr.iter().find(|x| x.get("uid").and_then(|u| u.as_str()) == Some(target_uid.as_str())))
+        .and_then(|arr| arr.iter().find(|x| key_of_account(x).as_deref() == Some(uid)))
         .cloned()
         .unwrap_or_else(|| acc_entry.clone());
 
@@ -2850,8 +2821,8 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
             }
         }
     }
-    // 合并：按真实 uid 去重，目标账号用快照里的最新真实条目覆盖，其余账号原样保留
-    all.retain(|x| x.get("uid").and_then(|u| u.as_str()) != Some(target_uid.as_str()));
+    // 个人版与企业版同 UID，不可互相移除。
+    all.retain(|x| key_of_account(x).as_deref() != Some(uid));
     all.push(target_entry.clone());
 
     // ===== v0.7.22：登记表收缩止血（实测事故：10 账号被官方收缩到 2 个）=====
@@ -2861,11 +2832,11 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
     // **只增不删**（缺的补回；已有的保留实况版本，避免覆盖更新的 lastLogin 等字段）。
     {
         let have: std::collections::HashSet<String> = all.iter()
-            .filter_map(|x| x.get("uid").and_then(|u| u.as_str()).map(|s| s.to_string()))
+            .filter_map(key_of_account)
             .collect();
         let mut restored = 0usize;
         for va in collect_vault_accounts(vault) {
-            let vu = va.get("uid").and_then(|u| u.as_str()).unwrap_or("").to_string();
+            let vu = key_of_account(&va).unwrap_or_default();
             if !vu.is_empty() && !have.contains(&vu) {
                 all.push(va);
                 restored += 1;
@@ -2884,7 +2855,7 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
     out["accounts"] = Value::Array(vec![target_entry.clone()]);
 
     // v0.7.29：规范化（lastLogin 归一 + displayName 补全，纯函数便于测试）
-    normalize_switch_doc(&mut out, &target_uid);
+    normalize_switch_doc(&mut out, uid);
 
     // v0.7.17：把 auth.lastRefreshTime 对齐到当前时刻。
     // 客户端启动后按它算 refresh 冷却；若快照里是"几天前"的时间，客户端会在启动 1 秒内
@@ -2940,9 +2911,8 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
         let ok = std::fs::read_to_string(&af)
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("account").and_then(|a| a.get("uid")).cloned())
-            .and_then(|u| u.as_str().map(|s| s.to_string()))
-            .map(|u| u == target_uid)
+            .and_then(|v| v.get("account").and_then(key_of_account))
+            .map(|k| k == uid)
             .unwrap_or(false);
         if !ok {
             return Err(format!(
@@ -2952,6 +2922,14 @@ fn switch_auth_to(vault: &Path, src_auth: &Path, uid: &str) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[test]
+fn personal_and_company_have_distinct_login_markers() {
+    let mut doc = json!({"allAccounts":[{"uid":"a"},{"uid":"a","enterpriseId":"b"}]});
+    normalize_switch_doc(&mut doc, "a@b");
+    assert_eq!(doc["allAccounts"][0]["lastLogin"], false);
+    assert_eq!(doc["allAccounts"][1]["lastLogin"], true);
 }
 
 /// 原子写：同目录临时文件 + rename，避免客户端在写入中途读到半个 JSON
@@ -2968,7 +2946,16 @@ fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
         std::process::id(),
         ts
     ));
-    std::fs::write(&tmp, content)?;
+    let mut opts = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.create_new(true).write(true).open(&tmp)?;
+    std::io::Write::write_all(&mut file, content.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
     // Windows 上 rename 到已存在目标会失败，需先移除（失败可忽略，下一步 rename 会暴露真因）
     #[cfg(target_os = "windows")]
     let _ = std::fs::remove_file(path);
@@ -3305,17 +3292,7 @@ pub fn quit_workbuddy() -> Result<(), String> {
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        // 兜底：对精确 PID 依次 SIGTERM → SIGKILL（osascript 优雅退出已给过机会）
-        let alive: Vec<u32> = workbuddy_main_pids_macos();
-        for p in &alive {
-            let _ = Command::new("kill").args([&p.to_string()]).output();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        let alive2 = workbuddy_main_pids_macos();
-        for p in &alive2 {
-            let _ = Command::new("kill").args(["-9", &p.to_string()]).output();
-        }
-        std::thread::sleep(std::time::Duration::from_millis(800));
+        // 退出被取消时不强杀客户端，以免丢失未完成的会话。
         if workbuddy_main_pids_macos().is_empty() {
             Ok(())
         } else {

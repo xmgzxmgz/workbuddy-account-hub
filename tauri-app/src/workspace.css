@@ -11,6 +11,125 @@
   --gold: #df9416;
   --button: #087764;
 }
+.toolbar,
+.subnav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+.pair .toolbar {
+  margin: 0;
+  justify-content: flex-end;
+}
+.subnav {
+  margin: 0 0 24px;
+  border-bottom: 1px solid var(--line);
+  gap: 22px;
+}
+.subnav button,
+.subnav button.flat {
+  border: 0;
+  border-radius: 0;
+  padding: 10px 2px 12px;
+  font-size: 14px;
+  background: none;
+  border-bottom: 2px solid transparent;
+}
+.subnav button.chosen {
+  color: var(--accent);
+  font-weight: 600;
+  border-color: var(--accent);
+}
+#pane > .toolbar {
+  margin: 18px 0;
+}
+#pane label:not(.flex),
+.toolbar label:not(.flex) {
+  display: grid;
+  gap: 6px;
+  max-width: 540px;
+  margin: 12px 0;
+}
+#pane label.flex {
+  margin: 14px 0;
+}
+#pane > .pair,
+#pane details {
+  padding: 17px 0;
+}
+#pane .pair > span {
+  min-width: 0;
+}
+select,
+input {
+  max-width: 100%;
+}
+#findSession {
+  border: 1px solid var(--line);
+  padding: 8px;
+  border-radius: 6px;
+  min-width: 170px;
+}
+details {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+summary {
+  cursor: pointer;
+  color: var(--text);
+  font-weight: 550;
+}
+summary::marker {
+  color: var(--dim);
+}
+.prose {
+  white-space: pre-wrap;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+  padding: 16px 0;
+  color: var(--dim);
+}
+dialog {
+  max-height: 85vh;
+}
+#pane .empty {
+  padding: 44px 0;
+}
+#pane .pair small {
+  margin-top: 5px;
+}
+#pane #provider {
+  min-width: 180px;
+}
+@media (min-width: 851px) and (max-height: 740px) {
+  .brand {
+    padding-bottom: 14px;
+  }
+  aside button {
+    padding-block: 7px;
+    margin-bottom: 1px;
+  }
+  .foot {
+    padding-top: 10px;
+  }
+  hr {
+    margin-block: 8px;
+  }
+}
+@media (max-width: 640px) {
+  .subnav {
+    gap: 10px;
+  }
+  #pane > .pair {
+    flex-wrap: wrap;
+  }
+  .pair .toolbar {
+    justify-content: start;
+  }
+}
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #191b1f;
@@ -292,10 +411,9 @@ input[type="checkbox"] {
 }
 .entry {
   display: grid;
-  grid-template-columns: 34px minmax(150px, 1.7fr) minmax(98px, 1fr) minmax(
-      94px,
-      1fr
-    ) 84px 36px;
+  grid-template-columns:
+    34px minmax(150px, 1.7fr) minmax(98px, 1fr) minmax(94px, 1fr)
+    84px 36px;
   align-items: center;
   gap: 8px;
   padding: 13px 5px;

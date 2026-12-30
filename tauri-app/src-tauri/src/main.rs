@@ -505,7 +505,7 @@ async fn refresh_all_accounts() -> Value {
             .collect();
         let total = targets.len();
         for (i, r) in targets.iter().enumerate() {
-            let uid = r.get("uid").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let uid = r.get("key").and_then(|x| x.as_str()).unwrap_or("").to_string();
             match ops::refresh_account(&vault, &uid) {
                 Ok(res) => results.push(json!({
                     "uid": uid, "nickname": r.get("nickname"), "ok": true, "message": res.message,
@@ -674,11 +674,11 @@ async fn checkin_all() -> Value {
             if seen.len() >= 100 { break; }              // #23 总量上限
             if !seen.insert(a.key.clone()) { continue; }  // #23 去重
             if !a.has_snapshot {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true, "error": "无登录态快照"}));
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true, "error": "无登录态快照"}));
                 skipped += 1; continue;
             }
             let Some(login) = account_login(&vault, &a.key) else {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true, "error": "登录态文件缺失或无效"}));
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true, "error": "登录态文件缺失或无效"}));
                 skipped += 1; continue;
             };
             // #1 临近过期：token JWT exp 在 10m 内 → 标记 needs_refresh 并跳过
@@ -687,7 +687,7 @@ async fn checkin_all() -> Value {
                 .map(|exp| (exp as i64) * 1000 - (now as i64) < 10 * 60 * 1000)
                 .unwrap_or(false);
             if near_exp {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true,
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true,
                     "needs_refresh": true, "error": "token 临近过期，请重新登录以刷新"}));
                 skipped += 1; continue;
             }
@@ -703,7 +703,7 @@ async fn checkin_all() -> Value {
             let pdetail = pf.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if pstate == "revoked" || pstate == "expired" {
                 results.push(json!({
-                    "uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true,
+                    "uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true,
                     "needs_relogin": true, "kind": "session_dead", "state": pstate,
                     "at_days_left": pf.get("at_days_left").cloned().unwrap_or(Value::Null),
                     "label": plabel,
@@ -715,7 +715,7 @@ async fn checkin_all() -> Value {
             }
             if pf.get("checked_in_today").and_then(|x| x.as_bool()) == Some(true) {
                 results.push(json!({
-                    "uid": a.uid, "nickname": a.nickname, "ok": true, "skipped": true,
+                    "uid": a.key, "nickname": a.nickname, "ok": true, "skipped": true,
                     "state": pstate, "label": plabel, "message": "今日已签到",
                 }));
                 skipped += 1;
@@ -726,7 +726,7 @@ async fn checkin_all() -> Value {
             if let Some(err) = r.get("error") {
                 let emsg = err.as_str().unwrap_or("");
                 let (kind, cooldown) = classify_checkin_err(emsg);
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": false,
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": false,
                     "error": err, "kind": kind, "cooldown": cooldown}));
                 fail += 1; continue;
             }
@@ -739,7 +739,7 @@ async fn checkin_all() -> Value {
                 .unwrap_or("").to_string();
             if status == 200 && !sk { ok += 1; } else if sk { skipped += 1; } else { fail += 1; }
             results.push(json!({
-                "uid": a.uid, "nickname": a.nickname, "ok": status == 200, "skipped": sk,
+                "uid": a.key, "nickname": a.nickname, "ok": status == 200, "skipped": sk,
                 "status": status, "message": msg
             }));
             // 账号间限速 250ms，避免触发风控（对标 daemon.js:2221-2235 CHECKIN_QUEUE_DELAY_MS）
@@ -918,6 +918,8 @@ use std::sync::atomic::{AtomicBool, AtomicU16};
 
 static GW_RUNNING: AtomicBool = AtomicBool::new(false);
 static GW_PORT: AtomicU16 = AtomicU16::new(0);
+static GW_STOP: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> =
+    tokio::sync::Mutex::const_new(None);
 
 fn gw_pick_login(sel: &str) -> Option<wb_api::LoginInfo> {
     let vault = ops::vault_dir();
@@ -985,6 +987,7 @@ async fn gw_chat(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axu
 
 #[tauri::command]
 async fn start_gateway(port: Option<u16>) -> Value {
+    let mut stop = GW_STOP.lock().await;
     if GW_RUNNING.load(Ordering::Relaxed) {
         return json!({ "ok": true, "already": true, "port": GW_PORT.load(Ordering::Relaxed) });
     }
@@ -999,18 +1002,26 @@ async fn start_gateway(port: Option<u16>) -> Value {
     };
     GW_RUNNING.store(true, Ordering::Relaxed);
     GW_PORT.store(port, Ordering::Relaxed);
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    *stop = Some(sender);
     tauri::async_runtime::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(listener, app).with_graceful_shutdown(async {
+            let _ = receiver.await;
+        }).await;
         GW_RUNNING.store(false, Ordering::Relaxed);
     });
     json!({ "ok": true, "port": port, "base_url": format!("http://127.0.0.1:{port}/v1") })
 }
 
 #[tauri::command]
-fn stop_gateway() -> Value {
-    // 没有优雅关闭句柄：置位后由前端停止调用；下次启动会重新绑定
-    GW_RUNNING.store(false, Ordering::Relaxed);
-    json!({ "ok": true, "note": "已停止接收新请求（监听 socket 将在进程退出时释放）" })
+async fn stop_gateway() -> Value {
+    let mut stop = GW_STOP.lock().await;
+    if let Some(sender) = stop.take() { let _ = sender.send(()); }
+    for _ in 0..40 {
+        if !GW_RUNNING.load(Ordering::Relaxed) { return json!({"ok":true}); }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    json!({"ok":false, "error":"等待已有请求完成"})
 }
 
 #[tauri::command]
@@ -1019,6 +1030,18 @@ fn gateway_status() -> Value {
         "running": GW_RUNNING.load(Ordering::Relaxed),
         "port": GW_PORT.load(Ordering::Relaxed),
     })
+}
+
+#[test]
+fn gateway_releases_listener_on_stop() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert_eq!(start_gateway(Some(addr.port())).await["ok"], true);
+        assert!(std::net::TcpListener::bind(addr).is_err());
+        assert_eq!(stop_gateway().await["ok"], true);
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+    });
 }
 
 fn chrono_now_ms() -> i64 {
@@ -1147,6 +1170,7 @@ async fn quota_all() -> Value {
 /// 单个账号签到（用于全部账号额度表格里的逐行操作，幂等：已签则跳过）
 #[tauri::command]
 async fn checkin_for(uid: String) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let Some(login) = account_login(&vault, &uid) else {
@@ -1167,22 +1191,22 @@ async fn memory_all() -> Value {
         let mut ok = 0u32; let mut fail = 0u32; let mut skipped = 0u32;
         for a in accs {
             if !a.has_snapshot {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true, "error": "无登录态快照"}));
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true, "error": "无登录态快照"}));
                 skipped += 1; continue;
             }
             let Some(login) = account_login(&vault, &a.key) else {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": true, "error": "登录态文件缺失或无效"}));
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": true, "error": "登录态文件缺失或无效"}));
                 skipped += 1; continue;
             };
             let r = api::get_memory_as(&login);
             if let Some(err) = r.get("error") {
-                results.push(json!({"uid": a.uid, "nickname": a.nickname, "ok": false, "skipped": false, "error": err}));
+                results.push(json!({"uid": a.key, "nickname": a.nickname, "ok": false, "skipped": false, "error": err}));
                 fail += 1; continue;
             }
             let status = r.get("status").and_then(|x| x.as_u64()).unwrap_or(0);
             if status == 200 { ok += 1; } else { fail += 1; }
             results.push(json!({
-                "uid": a.uid, "nickname": a.nickname, "ok": status == 200, "skipped": false,
+                "uid": a.key, "nickname": a.nickname, "ok": status == 200, "skipped": false,
                 "status": status, "body": r.get("body").cloned().unwrap_or(Value::Null)
             }));
         }
@@ -1564,6 +1588,7 @@ fn growth_login_for(vault: &std::path::Path, key: &str) -> Option<wb_api::LoginI
 /// count 默认抽满当前可抽数量（受能量与每日上限限制）；返回 { ok, status, message?, data?, error? }
 #[tauri::command]
 async fn pet_draw_for(uid: String, count: Option<u64>) -> Value {
+    if !writes_allowed() { return json!({ "ok": false, "error": WRITE_DISABLED }); }
     offload(move || {
         let vault = ops::vault_dir();
         let Some(login) = account_login(&vault, &uid) else {
@@ -1616,6 +1641,34 @@ fn current_model() -> Value {
 }
 
 // ---------- 账号管理（account_ops） ----------
+
+#[tauri::command]
+async fn save_export(name: String, data: String) -> Result<Value, String> {
+    if !matches!(name.as_str(), "usage.csv"|"quota.csv"|"sessions.csv"|"sessions.json"|"account-hub.json") {
+        return Err("未知导出格式".into());
+    }
+    let Some(dest) = rfd::AsyncFileDialog::new().set_file_name(name).save_file().await else {
+        return Ok(json!({"cancelled":true}));
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.create_new(true).write(true).open(dest.path())
+            .map_err(|_| "文件已存在或无法写入，请更换名称".to_string())?;
+        file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(json!({"ok":true}))
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn switch_overview() -> Value {
+    offload(ops::switch_overview).await
+}
 
 #[tauri::command]
 async fn list_accounts() -> Value {
@@ -1793,6 +1846,8 @@ pub fn run() {
             pet_energy_all,
             pet_draw_for,
             list_accounts,
+            switch_overview,
+            save_export,
             snapshot_current,
             ensure_snapshot,
             backup_all,

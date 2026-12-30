@@ -129,7 +129,11 @@ fn read_raw() -> Result<Vec<Value>, String> {
 
 /// 新增自定义模型（id 唯一校验）
 pub fn add_model(m: Value) -> Result<Value, String> {
-    let mut list = read_raw()?;
+    let mut list = if models_path().try_exists().map_err(|e| e.to_string())? {
+        read_raw()?
+    } else {
+        Vec::new()
+    };
     let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if id.is_empty() {
         return Err("模型 ID 不能为空".into());
