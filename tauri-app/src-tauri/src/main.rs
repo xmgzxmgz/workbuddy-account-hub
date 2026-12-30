@@ -1071,10 +1071,18 @@ fn enterprise_usage() -> Value {
 /// v0.6.2 性能重写：async + spawn_blocking（不冻结 UI）+ 账号间并行请求
 /// （原串行 5 账号 × 每账号最多 15s → 现总耗时 = 最慢单账号，通常 1~3s）。
 #[tauri::command]
-async fn quota_all() -> Value {
+async fn quota_all(progress: tauri::ipc::Channel<Value>, keys: Option<Vec<String>>) -> Value {
     offload(move || {
+        // Serialize refreshes across windows; never exceed three upstream calls.
+        static REFRESH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = REFRESH.lock().unwrap_or_else(|e| e.into_inner());
         let vault = ops::vault_dir();
-        let accs = ops::list_accounts(&vault);
+        let mut accs = ops::quota_accounts(&vault);
+        if let Some(keys) = keys {
+            accs.retain(|a| keys.contains(&a.key));
+        }
+        let active = ops::current_account_key();
+        accs.sort_by_key(|a| active.as_ref() != Some(&a.key));
         // 有快照的账号并行拉取（std::thread::scope 逐账号一线程，结果按登记顺序收集）
         // v0.6.27：限并发——每批最多 3 个线程同时打网关，与签到侧的风控策略对齐。
         // （原实现 N 账号 = N 并发，14 个账号会瞬间打出 14 个请求，容易触发网关限流，
@@ -1092,6 +1100,7 @@ async fn quota_all() -> Value {
                         let key = a.key.clone();
                         let form = a.form.clone();
                         let nick = a.nickname.clone().unwrap_or_default();
+                        let ch = &progress;
                         s.spawn(move || {
                             // 企业信用与个人积分不能混用。
                             // v0.7.10：当前账号用实况文件（快照可能已被吊销 → 自己的号 401）
@@ -1112,6 +1121,12 @@ async fn quota_all() -> Value {
                                 Some(login) => api::get_quota_as(&login),
                                 None => Value::Null, // 登录态文件缺失 → 上层记 skipped
                             };
+                            {
+                                let denied = r["permission_denied"].as_bool().unwrap_or(false);
+                                let ok = !denied && r["error"].is_null() && r["status"] == 200;
+                                let _ = ch.send(json!({"key":key, "ok":ok, "permission_denied":denied,
+                                    "credit":r["credit"], "parsed":r["parsed"]}));
+                            }
                             (key, nick, r)
                         })
                     })

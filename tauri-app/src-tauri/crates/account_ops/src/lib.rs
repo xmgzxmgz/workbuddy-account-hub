@@ -546,6 +546,15 @@ fn snapshot_freshness(vault: &Path, key: &str) -> (Option<i64>, Option<i64>) {
 }
 
 pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
+    account_list(vault, true)
+}
+
+/// Quota queries need trusted keys and snapshot presence, not display metadata.
+pub fn quota_accounts(vault: &Path) -> Vec<AccountInfo> {
+    account_list(vault, false)
+}
+
+fn account_list(vault: &Path, display: bool) -> Vec<AccountInfo> {
     // 先把历史遗留的「裸 uid 目录装着企业版快照」改名，否则会被误判为个人版并互相覆盖
     migrate_legacy_snapshots(vault);
     let cur_key = current_account_key();
@@ -603,13 +612,18 @@ pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
 
     // vault 快照昵称批量解析：所有 $wbEncrypted 信封集中起来一次解密
     // （Windows 下合并为一次官方 exe worker 调用，避免逐账号起进程）
-    let vault_nicks = nicknames_bulk(vault, &order);
 
     // 用户主动删除/隐藏的账号不再出现。v0.6.27 修正：只按账号键判断——
     // 之前还会把纯 uid 一并比对，等于删除企业版会连带隐藏同账号的个人版，
     // 与「删除针对具体形态」的语义矛盾。
     let ignored = ignored_uids();
     order.retain(|k| !ignored.contains(k));
+    let vault_nicks = if display {
+        let missing: Vec<_> = order.iter().filter(|k| !live_nick.contains_key(*k)).cloned().collect();
+        nicknames_bulk(vault, &missing)
+    } else {
+        std::collections::HashMap::new()
+    };
 
     order
         .into_iter()
@@ -617,7 +631,7 @@ pub fn list_accounts(vault: &Path) -> Vec<AccountInfo> {
             let (uid, eid) = parse_key(&key);
             let has_snapshot = snapshot_exists(vault, &key);
             let (snapshot_age_ms, token_exp_ms) =
-                if has_snapshot { snapshot_freshness(vault, &key) } else { (None, None) };
+                if display && has_snapshot { snapshot_freshness(vault, &key) } else { (None, None) };
             AccountInfo {
                 nickname: live_nick.get(&key).cloned().or_else(|| vault_nicks.get(&key).cloned()),
                 current: cur_key.as_deref() == Some(key.as_str()),

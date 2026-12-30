@@ -37,6 +37,7 @@ try {
     let current_key = accounts[0].key;
     window.__TAURI__ = {
       core: {
+        Channel: class {},
         invoke: async (cmd, args) => {
           calls.push({ cmd, args });
           switch (cmd) {
@@ -45,6 +46,14 @@ try {
             case "account_states":
               return { user0003: { state: "revoked" } };
             case "quota_all":
+              if (window.deferQuota) {
+                args.progress.onmessage({
+                  key: "user0000",
+                  ok: true,
+                  parsed: { packages: [{ remain: 432 }] },
+                });
+                await new Promise((resolve) => (window.releaseQuota = resolve));
+              }
               return {
                 results: accounts.map((a, i) => ({
                   uid: a.key,
@@ -71,7 +80,12 @@ try {
             case "usage_summary":
               return JSON.stringify({
                 conversations: [
-                  { title: "Test session", used: 850, model: "Demo" },
+                  {
+                    id: "sample-id",
+                    title: "Test session",
+                    used: 850,
+                    model: "Demo",
+                  },
                 ],
               });
             case "list_custom_models":
@@ -183,8 +197,106 @@ try {
       .click();
   const row = (i) => p.locator('[data-id="' + i + '"]');
   await row(1).waitFor();
+  assert.deepEqual(
+    await p.evaluate(() => [
+      expires({ deduction_end: 1800000000 }),
+      expires({ deduction_end: 1800000000000 }),
+      expires({ deduction_end: "2027-01-15 08:00:00" }) ===
+        new Date(2027, 0, 15, 8).getTime(),
+      mask("1234"),
+      mask("abcdef1234"),
+    ]),
+    [1800000000000, 1800000000000, true, "••••", "••••1234"],
+  );
+  for (const mode of ["light", "dark"]) {
+    const ratios = await p.evaluate((mode) => {
+      document.documentElement.dataset.theme = mode;
+      const css = getComputedStyle(document.documentElement);
+      const lum = (k) =>
+        css
+          .getPropertyValue("--" + k)
+          .trim()
+          .slice(1)
+          .replace(/^(.)(.)(.)$/, "$1$1$2$2$3$3")
+          .match(/../g)
+          .reduce((n, s, i) => {
+            const x = parseInt(s, 16) / 255;
+            return (
+              n +
+              [0.2126, 0.7152, 0.0722][i] *
+                (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)
+            );
+          }, 0);
+      const ratios = ["dim", "accent", "text", "warn"].flatMap((f) =>
+        ["bg", "rail", "soft"].map((b) => {
+          const a = lum(f),
+            c = lum(b);
+          return (Math.max(a, c) + 0.05) / (Math.min(a, c) + 0.05);
+        }),
+      );
+      theme();
+      return ratios;
+    }, mode);
+    console.log(mode, "min text contrast", Math.min(...ratios).toFixed(2));
+    assert(Math.min(...ratios) >= 4.5);
+  }
   assert.match(await row(1).innerText(), /324 信用/);
   assert.doesNotMatch(await row(1).innerText(), /999/);
+  await p.evaluate(() => {
+    window.deferQuota = true;
+  });
+  await click("reload");
+  await row(0).getByText("432 积分").waitFor();
+  assert.equal(await p.evaluate(() => busy), false);
+  await click("stars");
+  await p.evaluate(() => {
+    window.deferQuota = false;
+    window.releaseQuota();
+  });
+  await p.waitForFunction(() => !loading);
+  await click("all");
+  await row(1).locator("[data-act=one]").click();
+  assert.deepEqual(
+    await p.evaluate(
+      () => calls.filter((x) => x.cmd === "quota_all").at(-1).args.keys,
+    ),
+    ["user0000@1234"],
+  );
+  await row(1).locator("[data-act=detail]").click();
+  await p.fill("#note", "说明搜索");
+  await click("compare");
+  assert.match(await p.innerText("#comparison"), /324 信用/);
+  await click("save");
+  await p.fill("#search", "说明搜索");
+  assert.equal(await p.locator("[data-id]").count(), 1);
+  await click("reset");
+  await p.evaluate(() => {
+    quota.set(accounts[5].key, { ok: true, parsed: { hasUnlimited: true } });
+    quota.set(accounts[3].key, { ok: false, permission_denied: true });
+    renderList();
+  });
+  assert.match(await row(3).innerText(), /无读取权限/);
+  for (const order of ["low", "balance"]) {
+    await p.selectOption("#order", order);
+    assert.deepEqual(
+      await p
+        .locator("[data-id]")
+        .evaluateAll((els) => els.slice(-2).map((el) => el.dataset.id)),
+      ["3", "4"],
+    );
+  }
+  await p.selectOption("#order", "default");
+  await click("alerts");
+  await click("failedOnly");
+  assert.deepEqual(
+    await p.evaluate(
+      () => calls.filter((x) => x.cmd === "quota_all").at(-1).args.keys,
+    ),
+    ["user0003"],
+  );
+  await click("all");
+  await click("reload");
+  await p.waitForFunction(() => !loading);
   await row(1).locator("[data-act=star]").click();
   await p.mouse.move(2, 2);
   if (process.env.HUB_SHOT) await p.screenshot({ path: process.env.HUB_SHOT });
@@ -226,6 +338,7 @@ try {
   });
   for (const width of [980, 390, 1360]) {
     await p.setViewportSize({ width, height: 700 });
+    assert(await row(3).locator(".bad").isVisible());
     assert(
       await p.evaluate(() =>
         ["main", "body", "#bar", "#content"].every((sel) => {
@@ -258,6 +371,7 @@ try {
   await p.getByText("600", { exact: false }).first().waitFor();
   await click("backup");
   await p.waitForSelector("#onlyAuth");
+  assert.match(await p.innerText("#backupList"), /789 B/);
   await p.check("#onlyAuth");
   assert.equal(await p.locator("#backupList .pair").count(), 1);
   await click("backupTrash");
@@ -348,6 +462,8 @@ try {
         await click("close");
       }
       if (t === "history") {
+        await p.fill("#findSession", "sample-id");
+        assert.equal(await p.locator("#pane .pair:visible").count(), 1);
         await p.fill("#findSession", "nomatch");
         assert.equal(await p.locator("#pane .pair:visible").count(), 0);
       }

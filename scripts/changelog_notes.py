@@ -112,6 +112,7 @@ def render(v: dict, summary_override: str | None = None) -> str:
         "|---|---|",
         "| Windows | 下载 `..._x64-setup.exe` 覆盖安装；免安装用 `..._portable-x64.zip` |",
         "| macOS | 下载 `..._aarch64.dmg` 拖进 Applications |",
+        "| Linux | Debian/Ubuntu 使用 `.deb`，或为 `.AppImage` 添加执行权限后运行 |",
         "",
         f"<sub>{v['version']} · {v['date']} · "
         f"[完整更新日志](https://github.com/xmgzxmgz/workbuddy-account-hub/blob/main/CHANGELOG.md)</sub>",

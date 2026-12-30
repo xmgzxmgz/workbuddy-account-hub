@@ -4,7 +4,10 @@
 
 **切换前请保存工作。** 切换会重启 WorkBuddy。默认开启会话跟随，可能搬移会话和自动化归属；可在确认框中按次关闭，或在偏好设置中更改默认值。
 
-### 0.12.0 工作台
+### 0.12.1 工作台
+
+- 余额逐个显示，当前账户先查。行末刷新单个账户，「待处理」可仅重试失败项。
+- 点击账户名添加本机备注或对比当前账户。新增七天内到期、有余额无异常、查询失败筛选。会话支持按 ID 搜索。
 
 - 「全部账户」支持本机别名、标签、星标、类型筛选、余额与到期排序。点击账户进入详情。
 - 「待处理」汇总登录异常、缺少快照和临期积分。「已保存」只代表有登录快照，不代表在线验证通过。
@@ -27,9 +30,9 @@
 
 ## 工作台预览
 
-![账户列表，使用演示数据](docs/images/workspace-012.png)
+![账户列表，使用演示数据](docs/images/workspace-0121.png)
 
-[100 个问题与验收条件](docs/review-100.md) · [版本记录](CHANGELOG.md)
+[原 100 问逐项复核](docs/audit-100.md) · [同类工具 100 项评估](docs/comparison-100.md) · [版本记录](CHANGELOG.md)
 
 ## 安装
 
@@ -92,8 +95,8 @@ npm run tauri build
 仓库已配置 GitHub Actions（`.github/workflows/release.yml`），**推送 `v*` tag 即自动构建并发布 Windows / Linux 产物**：
 
 ```bash
-git tag v0.12.0
-git push origin main refs/tags/v0.12.0
+git tag v0.12.1
+git push origin main refs/tags/v0.12.1
 # → Actions 自动跑 build-windows (nsis + 便携 zip) + build-linux (deb/AppImage)
 # → 产物自动发布到 Releases
 ```

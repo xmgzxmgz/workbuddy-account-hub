@@ -12,6 +12,16 @@
 
 ---
 
+## v0.12.1（2026-12-30）- 账户加载与安全更新
+
+> 先显示本机账户，余额逐个返回，查询期间可继续操作。更新前请先备份。
+
+- 当前账户优先；单独刷新、失败重试、七天到期筛选、账户对比、本机备注与会话 ID 搜索。
+- 提高浅色和深色对比，窄窗口保留警示。修正不限量排序、小备份容量及重试状态。
+- rustls 0.23.46、cookie 0.18.3。GTK3 仍依赖 glib 0.18，随源码提供 0.18.5 并回移 gtk-rs-core #1343 修复。
+- macOS 为 Apple Silicon 本机临时签名，未公证。下载后请核对 SHA256SUMS.txt。
+- [100 问复核](https://github.com/xmgzxmgz/workbuddy-account-hub/blob/v0.12.1/docs/audit-100.md) · [100 项差异评估](https://github.com/xmgzxmgz/workbuddy-account-hub/blob/v0.12.1/docs/comparison-100.md)
+
 ## v0.12.0（2026-12-30）
 
 从 v0.9.0 升级：这次发布包含 0.10 和 0.11 两个本地版本的工作台重构，移除旧版界面，保留扫码、备份、模型、签到与跨账户会话工具。

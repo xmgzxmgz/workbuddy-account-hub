@@ -107,7 +107,7 @@ function balance(a) {
     return {
       text: !a.has_snapshot
         ? "—"
-        : loading
+        : loading && !r
           ? "查询中…"
           : r?.permission_denied
             ? "无读取权限"
@@ -146,6 +146,7 @@ function health(a) {
   if (s.needs_review) return "待复核";
   if (["revoked", "expired", "no_login", "error", "unknown"].includes(s.state))
     return "需验证";
+  if (quota.get(a.key)?.permission_denied) return "无读取权限";
   if (quota.get(a.key)?.ok === false) return "额度查询失败";
   if (a.token_exp_ms && a.token_exp_ms < Date.now()) return "快照已过期";
   const q = balance(a);
@@ -154,6 +155,7 @@ function health(a) {
   return "";
 }
 function render() {
+  const id = ++revision;
   $("nav").innerHTML = Object.entries(pages)
     .map(
       ([k, [t, i]]) =>
@@ -178,7 +180,6 @@ function render() {
   $("count").textContent = "";
   if (list) renderList();
   else {
-    const id = ++revision;
     renderPanel(id).catch(() => {
       if (id === revision)
         $("content").innerHTML =
@@ -199,6 +200,8 @@ function refreshCounts() {
   }
 }
 function renderList() {
+  const focus = document.activeElement?.closest("[data-id]");
+  const actionName = document.activeElement?.dataset.act;
   refreshCounts();
   const cur = accounts.find((a) => a.key === current);
   $("current").innerHTML =
@@ -214,9 +217,10 @@ function renderList() {
       (loading ? "" : btn("reload", "重试"));
     return;
   }
+  const balances = new Map(accounts.map((a) => [a, balance(a)]));
   const rows = accounts.filter((a) => {
     const m = settings(a),
-      q = balance(a);
+      q = balances.get(a);
     if (
       condition &&
       !{
@@ -228,13 +232,16 @@ function renderList() {
           (a.token_exp_ms > 0 && a.token_exp_ms < Date.now()),
         empty: q.value === 0,
         soon: q.expiry < Date.now() + 259200000,
+        week: q.expiry < Date.now() + 604800000,
+        failed: quota.get(a.key)?.ok === false && a.has_snapshot,
+        available: q.value > 0 && (!health(a) || health(a) === "积分即将到期"),
       }[condition]
     )
       return false;
     const haystack = normalizeText(
       (prefs.private
         ? [name(a)]
-        : [name(a), a.nickname, a.key, ...(m.tags || [])]
+        : [name(a), a.nickname, a.key, m.note, ...(m.tags || [])]
       ).join(" "),
     );
     return (
@@ -244,19 +251,26 @@ function renderList() {
       terms.every((t) => haystack.includes(t))
     );
   });
+  const order = $("order").value;
   const score = (a) =>
     ({
       default: +!!settings(a).star,
       recent: settings(a).last || 0,
-      balance: balance(a).value ?? -Infinity,
-      low: -(balance(a).value ?? Infinity),
-      expiry: -(balance(a).expiry || Infinity),
-    })[$("order").value];
-  rows.sort((a, b) =>
-    $("order").value === "name"
+      balance: balances.get(a).value,
+      low: -balances.get(a).value,
+      expiry: -(balances.get(a).expiry || Infinity),
+    })[order];
+  rows.sort((a, b) => {
+    if (order === "low" || order === "balance") {
+      const diff =
+        Number(balances.get(a).value == null) -
+        Number(balances.get(b).value == null);
+      if (diff) return diff;
+    }
+    return order === "name"
       ? name(a).localeCompare(name(b), "zh")
-      : score(b) - score(a),
-  );
+      : score(b) - score(a);
+  });
   $("count").textContent = filtering
     ? rows.length +
       " / " +
@@ -269,6 +283,12 @@ function renderList() {
     (page === "alerts"
       ? toolbar(
           btn("probe", "检查登录状态", "shield-check"),
+          !loading &&
+            accounts.some(
+              (x) => x.has_snapshot && quota.get(x.key)?.ok === false,
+            )
+            ? btn("failedOnly", "仅重试失败余额", "refresh-cw")
+            : "",
           btn("maintenance", "前往维护"),
         )
       : "") +
@@ -287,12 +307,12 @@ function renderList() {
             ]
               .filter(Boolean)
               .join(" · ");
-            return `<div class="entry" data-id="${id}">${tool("star", "star", m.star ? "取消星标" : "设为星标", m.star ? "star" : "")}
+            return `<div class="entry${current === a.key ? " activeAccount" : ""}" data-id="${id}">${tool("star", "star", m.star ? "取消星标" : "设为星标", m.star ? "star" : "")}
  <button class="person" data-act="detail"><span class="av c${id % 5}">${esc(Array.from(name(a))[0])}</span><span class="clip"><b class="name" title="${label(a)}">${label(a)}</b><small class="clip">${esc(sub)}</small></span></button>
  <span>${q.text}${Number.isFinite(q.expiry) ? "<small>" + date(q.expiry) + " 起到期</small>" : ""}</span>
  <span class="${h ? "bad" : "muted"}">${h ? icon("circle-alert") + h : "已保存"}</span>
  ${a.key === current ? '<b class="good">使用中</b>' : a.has_snapshot ? btn("switch", "切换", "arrow-right-left") : btn("add", "扫码")}
- ${tool("detail", "ellipsis", "账户详情")}</div>`;
+ ${a.has_snapshot ? tool("one", "refresh-cw", "刷新此账户余额") : "<span></span>"}</div>`;
           })
           .join("")
       : empty(
@@ -307,6 +327,12 @@ function renderList() {
         (page === "all" && !accounts.length
           ? btn("add", "添加账户", "plus", "primary")
           : ""));
+  if (focus && actionName)
+    $("content")
+      .querySelector(
+        `[data-id="${focus.dataset.id}"] [data-act="${actionName}"]`,
+      )
+      ?.focus({ preventScroll: true });
 }
 let generation = 0,
   initialized = false;
@@ -321,18 +347,61 @@ async function reload() {
     initialized = true;
     accounts = data.accounts;
     current = data.current_key || data.current_uid || "";
-    quota.clear();
-    states = {};
+    quota = new Map(
+      accounts
+        .filter((a) => a.has_snapshot && quota.has(a.key))
+        .map((a) => [a.key, quota.get(a.key)]),
+    );
     render();
-    const result = await call("account_states").catch(() => ({}));
+    const result = await call("account_states").catch(() => null);
     if (id !== generation) return;
-    states = result;
+    if (!result) notice("登录检查记录读取失败，请重新加载。", true);
+    states = result || {};
     if (["all", "stars", "alerts"].includes(page)) renderList();
-    if (accounts.some((a) => a.has_snapshot)) {
-      const r = await call("quota_all");
+    // Network work never holds the action lock or delays the local account list.
+    void syncQuota(id);
+  } catch {
+    if (id !== generation) return;
+    loading = false;
+    $("sync").textContent = "账户读取失败";
+    notice("未能读取本机账户，请重新加载。", true);
+    if (["all", "stars", "alerts"].includes(page)) renderList();
+  }
+}
+async function syncQuota(id, keys = null) {
+  const pending = new Set(
+    accounts
+      .filter((a) => a.has_snapshot && (!keys || keys.includes(a.key)))
+      .map((a) => a.key),
+  );
+  const total = pending.size;
+  let finished = false,
+    frame;
+  loading = true;
+  const update = () => {
+    $("sync").textContent = "余额 " + (total - pending.size) + " / " + total;
+    if (["all", "stars", "alerts"].includes(page)) renderList();
+  };
+  try {
+    if (total) {
+      const Channel = window.__TAURI__.core.Channel;
+      const progress = Channel ? new Channel() : {};
+      progress.onmessage = (row) => {
+        if (finished || id !== generation || !pending.delete(row.key)) return;
+        quota.set(row.key, row);
+        if (!frame)
+          frame = requestAnimationFrame(() => {
+            frame = null;
+            if (!finished && id === generation) update();
+          });
+      };
+      update();
+      const r = await call("quota_all", { progress, keys });
       if (id !== generation) return;
-      quota = new Map(r.results.map((x) => [x.key || x.uid, x]));
+      const byKey = new Map(r.results.map((x) => [x.key || x.uid, x]));
       for (const a of accounts) {
+        if (!a.has_snapshot || (keys && !keys.includes(a.key))) continue;
+        quota.set(a.key, byKey.get(a.key) || { ok: false });
         const v = balance(a).value;
         if (!Number.isFinite(v)) continue;
         const key = "wbah_trend_" + a.key,
@@ -347,7 +416,7 @@ async function reload() {
       }
     }
     $("sync").textContent =
-      "更新于 " +
+      (keys ? "单项更新 " : "更新于 ") +
       new Date().toLocaleTimeString("zh-CN", {
         hour: "2-digit",
         minute: "2-digit",
@@ -355,13 +424,15 @@ async function reload() {
   } catch {
     if (id === generation) {
       $("sync").textContent = "同步未完成";
-      notice("账户或余额未能完整读取，请检查客户端与网络后重新加载。", true);
+      for (const key of pending) quota.delete(key);
+      notice("余额读取失败，请检查网络后重试。", true);
     }
   } finally {
+    finished = true;
     if (id === generation) {
       loading = false;
       if (["all", "stars", "alerts"].includes(page)) renderList();
-      else if (page === "maintenance") render();
+      else if (page === "maintenance" && centerTab === "quota") render();
     }
   }
 }
@@ -389,6 +460,10 @@ function detail(a) {
         : "") +
       (m.last ? pair("最近切换", stamp(m.last)) : "") +
       pair("余额", balance(a).text) +
+      (a.key !== current && accounts.some((x) => x.key === current)
+        ? btn("compare", "与当前账户对比") +
+          '<div id="comparison" hidden></div>'
+        : "") +
       pair("登录快照", a.has_snapshot ? "已保存" : "未保存") +
       packages
         .filter((x) => x.remain > 0 || x.is_unlimited)
@@ -404,6 +479,9 @@ function detail(a) {
         )
         .join("") +
       balanceTrend(a) +
+      (prefs.private
+        ? ""
+        : `<label>本机备注<input id="note" maxlength="180" value="${esc(m.note)}"></label>`) +
       (a.token_exp_ms ? pair("快照凭证到期", date(a.token_exp_ms)) : "") +
       (states[a.key]?.last_verified
         ? pair(
@@ -460,7 +538,9 @@ function confirmSwitch(a, unverified = false) {
 }
 let follow;
 async function switchTo(a, allow) {
-  follow = $("follow").checked;
+  follow =
+    $("follow").checked &&
+    accounts.find((x) => x.key === current)?.uid !== a.uid;
   dismiss();
   notice("正在检查当前账户和目标快照…");
   const before = await call("list_accounts");
@@ -580,7 +660,11 @@ function drawBackups() {
           /^\d{10,13}$/.test(x.ts) ? stamp(+x.ts) : esc(x.ts),
         ),
         entry(
-          num(x.bytes / 1048576) + " MB",
+          x.bytes < 1024
+            ? num(x.bytes) + " B"
+            : x.bytes < 1048576
+              ? num(x.bytes / 1024) + " KB"
+              : num(x.bytes / 1048576) + " MB",
           num(x.file_count) +
             " 个文件 · " +
             (x.auth_included ? "含登录态" : "不含登录态"),
@@ -740,6 +824,45 @@ async function qrLogin(cn) {
   }
 }
 async function action(k, a) {
+  if (k === "one" || k === "failedOnly") {
+    if (loading) return notice("余额正在更新，请稍后重试。");
+    const keys =
+      k === "one"
+        ? [a.key]
+        : accounts
+            .filter((x) => x.has_snapshot && quota.get(x.key)?.ok === false)
+            .map((x) => x.key);
+    if (keys.length) void syncQuota(++generation, keys);
+    return;
+  }
+  if (k === "compare") {
+    const cur = accounts.find((x) => x.key === current);
+    const info = (x) => [
+      label(x),
+      form(x),
+      balance(x).text,
+      health(x) || "已保存",
+      Number.isFinite(balance(x).expiry) ? date(balance(x).expiry) : "—",
+      x.token_exp_ms ? date(x.token_exp_ms) : "—",
+    ];
+    const left = info(cur),
+      right = info(a);
+    const panel = $("comparison");
+    panel.hidden = !panel.hidden;
+    panel.previousElementSibling.textContent = panel.hidden
+      ? "与当前账户对比"
+      : "收起对比";
+    panel.innerHTML =
+      '<table class="compare"><tr><th></th><th>当前</th><th>所选</th></tr>' +
+      ["名称", "类型", "余额", "状态", "积分到期", "快照到期"]
+        .map(
+          (v, i) =>
+            `<tr><th>${v}</th><td>${left[i]}</td><td>${right[i]}</td></tr>`,
+        )
+        .join("") +
+      "</table>";
+    return;
+  }
   if (k === "reset") {
     $("kind").value = $("condition").value = $("search").value = "";
     renderList();
@@ -789,7 +912,7 @@ async function action(k, a) {
             ],
             prefs.density || "normal",
           ),
-        ) + pair("Account Hub", "0.12.0"),
+        ) + pair("Account Hub", "0.12.1"),
       );
     return;
   }
@@ -812,6 +935,7 @@ async function action(k, a) {
   if (k === "save") {
     edit(a, {
       alias: $("alias").value.trim(),
+      note: $("note").value.trim(),
       tags: [
         ...new Set(
           $("tags")
@@ -872,7 +996,6 @@ async function action(k, a) {
     $("condition").value = "";
     notice();
     $("content").parentElement.scrollTop = 0;
-    revision++;
     render();
     return;
   }
@@ -922,7 +1045,10 @@ async function action(k, a) {
       render();
       return;
     }
-    if (k === "reload") return await reload();
+    if (k === "reload") {
+      if (!loading) await reload();
+      return;
+    }
     dismiss();
     if (k === "removeNow" && a.key !== current) {
       await call("delete_account", { uid: a.key });

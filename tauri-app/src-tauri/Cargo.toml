@@ -1,6 +1,6 @@
 [package]
 name = "workbuddy-account-hub"
-version = "0.12.0"
+version = "0.12.1"
 edition = "2021"
 description = "WorkBuddy 账户中枢：秒切多账号且对话历史 100% 保留（本地 Tauri 2 + Rust）"
 authors = ["you"]
@@ -35,4 +35,9 @@ opt-level = "s"
 
 # account_ops: 纯文件/进程逻辑（无网络）；wb_api: 官方接口网络层
 [workspace]
+exclude = ["vendor/glib-0.18.5"]
 members = ["crates/account_ops", "crates/wb_api"]
+
+[patch.crates-io]
+# GTK3 still requires glib 0.18. Backport gtk-rs-core#1343 until GTK4.
+glib = { path = "vendor/glib-0.18.5" }

@@ -195,7 +195,7 @@ async function centerBody(tab, d) {
     return (
       toolbar(
         chooser("historyAccount", a.key),
-        '<input type="search" id="findSession" placeholder="筛选标题或模型">',
+        '<input type="search" id="findSession" placeholder="标题、模型或会话 ID">',
         choice("sessionModel", [
           ["", "全部模型"],
           ...[...new Set(d.rows.map((x) => x.model).filter(Boolean))].map(
@@ -881,6 +881,7 @@ async function centerAction(key) {
       return;
     }
     if (op === "try" || op === "saveModel") {
+      $("modelResult").textContent = "";
       const model = {
         name: value("modelName") || value("modelId"),
         id: value("modelId"),
@@ -1152,7 +1153,9 @@ function sessionRows() {
   d.filtered = d.rows.filter(
     (x) =>
       (!model || x.model === model) &&
-      normalizeText(display(x) + " " + (x.model || "")).includes(query),
+      normalizeText(
+        [display(x), x.model, prefs.private ? "" : x.id].join(" "),
+      ).includes(query),
   );
   if (value("sessionOrder") === "tokens")
     d.filtered.sort((a, b) => b.used - a.used);

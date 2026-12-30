@@ -1,15 +1,31 @@
+.compare {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+.compare th,
+.compare td {
+  text-align: left;
+  padding: 10px 4px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+}
+.compare th {
+  width: 23%;
+  color: var(--dim);
+}
 :root {
   color-scheme: light;
   --bg: #fff;
   --rail: #f6f7f9;
-  --line: #e5e8ec;
+  --line: #cbd2da;
   --text: #1b232d;
-  --dim: #647080;
-  --accent: #057765;
+  --dim: #424f60;
+  --accent: #005949;
   --soft: #e5f5ef;
-  --warn: #ac5019;
-  --gold: #df9416;
-  --button: #087764;
+  --warn: #962e0c;
+  --gold: #966000;
+  --button: #006252;
 }
 .brand img {
   flex: none;
@@ -108,8 +124,11 @@ body.working button {
   }
 }
 @media (max-width: 850px) {
-  .entry > .bad:nth-child(4) {
-    display: none;
+  .entry:not(.head) > :nth-child(4) {
+    display: flex;
+    grid-column: 2 / -1;
+    grid-row: 2;
+    font-size: 12px;
   }
   #bar .search {
     flex-basis: 100%;
@@ -265,9 +284,9 @@ dialog {
   color-scheme: dark;
   --bg: #191b1f;
   --rail: #202328;
-  --line: #353941;
+  --line: #525e6b;
   --text: #eef1f3;
-  --dim: #a4adb9;
+  --dim: #c9d3df;
   --accent: #72dfbf;
   --soft: #1c3834;
   --warn: #ffac79;
@@ -551,6 +570,23 @@ input[type="checkbox"] {
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
+.activeAccount {
+  box-shadow: inset 3px 0 var(--accent);
+  background: var(--soft);
+}
+.entry > :nth-child(3),
+.entry .name {
+  font-weight: 600;
+}
+.entry [data-act="switch"] {
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+input::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
 .entry.head {
   font-size: 12px;
   color: var(--dim);
@@ -754,7 +790,7 @@ progress {
   .entry {
     grid-template-columns: 32px minmax(96px, 1fr) 90px 72px 32px;
   }
-  .entry > :nth-child(4) {
+  .entry.head > :nth-child(4) {
     display: none;
   }
   .av {
@@ -776,6 +812,9 @@ progress {
   }
 }
 @media (max-width: 500px) {
+  .entry:not(.head) > :nth-child(4) {
+    grid-row: 3;
+  }
   .entry {
     grid-template-columns: 30px minmax(0, 1fr) 72px 32px;
   }
@@ -793,8 +832,5 @@ progress {
   }
   header {
     gap: 5px;
-  }
-  #count {
-    display: none;
   }
 }
