@@ -12,6 +12,42 @@
 
 ---
 
+## v0.9.0（2026-12-30）— 🚀 OAuth 扫码登录（内嵌二维码）+ 多客户端 + 用量统计 + 会话关联
+
+对标 workbuddy-shift / qoder-trae-workbuddy-switch 的四项能力全部落地：
+
+### 1. OAuth 扫码登录（二维码内嵌在本应用）
+- 后端 `wb_api::oauth`：`POST /v2/plugin/auth/state?platform=` → `GET /auth/token?state=` →
+  `GET /login/account`（Bearer + X-Domain）；国内 `www.codebuddy.cn` / 国际 `www.workbuddy.ai`
+- `account_ops::oauth_login_*`：会话状态机（10 分钟有效期）+ 轮询 + 快照入库
+  （`vault/<uid>/snapshot/auth.info`，合并 allAccounts、归一 lastLogin / displayName）
+- 前端：顶栏「扫码添加」→ 弹层内用 `qrcode-generator` 渲染 SVG 二维码 + 倒计时 + 2s 轮询 →
+  成功提示并刷新列表。**不切换当前账号、不触碰现有登录态、零 refresh 调用**
+
+### 2. 多客户端检测（只读概览）
+- `clients_status`：WorkBuddy 国内版（完整支持）/ 国际版（`~/.workbuddy-ai`）/ CodeBuddy CLI
+  (`~/.codebuddy`) / CodeBuddy IDE 国内版 & 国际版 / VS Code 插件（`tencent-cloud.coding-copilot`）/
+  JetBrains 插件（`*coding-copilot*`）——安装状态、数据目录、当前账号、会话数、说明
+- 入口：设置 →「多客户端」
+
+### 3. 用量 / Token 统计（新增「统计」tab）
+- 本地（默认，只读 workbuddy.db）：`session_usage` JOIN `sessions` → 总 Token / 有用量会话数 /
+  按账号 / 按模型 / 每日趋势（7/30/90 天）/ Top 会话
+- 官方积分（手动按钮）：`wb_api::billing` → `POST /billing/meter/get-user-request-usage`
+  （X-Client-Platform: web / Origin / Referer）逐账号汇总 credit，结果缓存
+
+### 4. 会话关联（跨账号同一会话同步）
+- `session_links_scan`：扫描跨账号同标题（custom_title 优先）的会话副本候选
+- `session_links_create/list/sync/delete`：关联组存 `vault/session_links.json`；
+  比较各成员 updated_at / token 用量标「最新 / 落后 / 缺失」；
+  同步 = 以 newest 为源更新 sessions 元数据（title/custom_title/updated_at/last_activity_at/
+  model/status/space_id）+ session_usage（含 credit 明细）+ 会话缓存文件；写前自动备份
+
+验证：cargo test 22 套件全过（新增 OAuth 快照合并、时间戳归一、端点选择等单测）、clippy 0；
+本机冒烟：clients_status 7 项检测、usage_stats 30 天聚合、oauth start→poll→cancel 跑通。
+
+---
+
 ## v0.8.0（2026-12-30）— 🚀 对标同类项目：待办 / 凭据归属 / 写操作总开关 / 自动回滚 / 登录页 / 导入导出 / 存储 / 更新 / 诊断
 
 吸收 workbuddy-shift / qoder-trae-workbuddy-switch / ai-work-assistant 的可取做法：

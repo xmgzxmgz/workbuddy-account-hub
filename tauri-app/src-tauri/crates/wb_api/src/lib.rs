@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 pub mod models;
+pub mod billing;
+pub mod oauth;
 pub mod wb_enc;
 
 const BILLING_METER: &str = "/billing/meter";

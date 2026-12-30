@@ -349,6 +349,93 @@ async fn check_update() -> Value {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// v0.9.0：OAuth 扫码登录 / 多客户端 / 用量统计 / 会话关联
+// ═══════════════════════════════════════════════════════════════════
+
+/// 发起扫码登录：返回 loginId + 二维码内容（官方 authUrl，前端渲染成二维码）。
+#[tauri::command]
+async fn oauth_login_start(cn: Option<bool>) -> Value {
+    let cn = cn.unwrap_or(true);
+    offload(move || match ops::oauth_login_start(cn) {
+        Ok(v) => json!({ "ok": true, "data": v }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    })
+    .await
+}
+
+/// 轮询扫码结果：未扫码 `{done:false}`；成功后返回账号信息。
+#[tauri::command]
+async fn oauth_login_poll(login_id: String) -> Value {
+    offload(move || ops::oauth_login_poll(&login_id)).await
+}
+
+#[tauri::command]
+fn oauth_login_cancel(login_id: String) -> Value {
+    ops::oauth_login_cancel(&login_id)
+}
+
+/// 多客户端检测（WorkBuddy 国内/国际、CodeBuddy CLI、CodeBuddy IDE、VS Code 插件、JetBrains 插件）。
+#[tauri::command]
+async fn clients_status() -> Value {
+    offload(ops::clients_status).await
+}
+
+/// 用量/Token 统计（本地 session_usage 聚合，只读 workbuddy.db）。
+#[tauri::command]
+async fn usage_stats(days: Option<u32>) -> Value {
+    let days = days.unwrap_or(30);
+    offload(move || ops::usage_stats(&ops::vault_dir(), days)).await
+}
+
+/// 官方 billing 积分消耗（逐账号只读查询，手动触发）。
+#[tauri::command]
+async fn official_usage_fetch(days: Option<u32>) -> Value {
+    let days = days.unwrap_or(30);
+    offload(move || ops::official_usage_fetch(&ops::vault_dir(), days)).await
+}
+
+#[tauri::command]
+async fn session_links_scan() -> Value {
+    offload(|| ops::session_links_scan(&ops::vault_dir())).await
+}
+
+#[tauri::command]
+fn session_links_create(title: String) -> Value {
+    if !writes_allowed() {
+        return json!({ "ok": false, "error": WRITE_DISABLED });
+    }
+    match ops::session_links_create(&ops::vault_dir(), &title) {
+        Ok(g) => json!({ "ok": true, "group": g }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+#[tauri::command]
+async fn session_links_list() -> Value {
+    offload(|| ops::session_links_list(&ops::vault_dir())).await
+}
+
+#[tauri::command]
+async fn session_links_sync(group_id: String) -> Value {
+    if !writes_allowed() {
+        return json!({ "ok": false, "error": WRITE_DISABLED });
+    }
+    offload(move || match ops::session_links_sync(&ops::vault_dir(), &group_id) {
+        Ok(v) => v,
+        Err(e) => json!({ "ok": false, "error": e }),
+    })
+    .await
+}
+
+#[tauri::command]
+fn session_links_delete(group_id: String) -> Value {
+    match ops::session_links_delete(&ops::vault_dir(), &group_id) {
+        Ok(v) => v,
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 /// 删除一个已保存的账号（失效账号清理）。
 /// 快照会被移到 vault/.trash/ 而非直接删除，可用 restore_account 还原。
 #[tauri::command]
@@ -1640,6 +1727,17 @@ pub fn run() {
             macos_permissions,
             open_privacy_settings,
             check_update,
+            oauth_login_start,
+            oauth_login_poll,
+            oauth_login_cancel,
+            clients_status,
+            usage_stats,
+            official_usage_fetch,
+            session_links_scan,
+            session_links_create,
+            session_links_list,
+            session_links_sync,
+            session_links_delete,
             delete_account,
             restore_account,
             list_ignored_accounts,

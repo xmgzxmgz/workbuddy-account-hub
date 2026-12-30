@@ -36,6 +36,14 @@ mod pinning;
 pub use pinning::*;
 mod extras;
 pub use extras::*;
+mod oauth_login;
+pub use oauth_login::*;
+mod clients;
+pub use clients::*;
+mod usage_stats;
+pub use usage_stats::*;
+mod session_links;
+pub use session_links::*;
 
 #[derive(Serialize)]
 pub struct AccountInfo {
