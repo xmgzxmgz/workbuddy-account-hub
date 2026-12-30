@@ -50,7 +50,7 @@ let page = "all",
   busy = false,
   loading = false,
   revision = 0,
-  days = 7,
+  days = [7, 14, 30].includes(prefs.days) ? prefs.days : 7,
   session,
   selected;
 const icon = (n) => icons[n] || "";
@@ -61,12 +61,17 @@ const tool = (a, n, title, cls = "") =>
 const pair = (l, r) =>
   `<div class="pair"><span>${l}</span><span>${r}</span></div>`;
 const empty = (t) => `<div class="empty">${t}</div>`;
-const settings = (a) => meta[a.key] || meta[a.uid] || {};
+const settings = (a) =>
+  meta[a.key] ||
+  (a.form === "enterprise"
+    ? { star: meta[a.uid]?.star, tags: meta[a.uid]?.tags }
+    : meta[a.uid]) ||
+  {};
 function edit(a, patch) {
   meta[a.key] = { ...settings(a), ...patch };
   localStorage.setItem(metaKey, JSON.stringify(meta));
 }
-const mask = (s) => "••••" + String(s).slice(-4);
+const mask = (s) => "••••" + (String(s).length > 6 ? String(s).slice(-4) : "");
 const name = (a) =>
   prefs.private
     ? "账户 " + String(accounts.indexOf(a) + 1).padStart(2, "0")
@@ -78,11 +83,23 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function notice(s = "", bad = false) {
   $("status").className = bad ? "bad" : "";
   $("status").textContent = s;
+  if (s)
+    $("status").insertAdjacentHTML("beforeend", tool("quiet", "x", "关闭通知"));
 }
 async function call(cmd, args = {}) {
   const r = await window.__TAURI__.core.invoke(cmd, args);
   if (r?.error || r?.ok === false) throw new Error(cmd);
   return r;
+}
+const normalizeText = (s) => String(s).normalize("NFKC").toLocaleLowerCase();
+function expires(x) {
+  const v = x.deduction_end;
+  if (!v) return Infinity;
+  const ms =
+    Number(v) > 0
+      ? Number(v) * (Number(v) < 1e12 ? 1000 : 1)
+      : Date.parse(String(v).replace(" ", "T"));
+  return Number.isFinite(ms) ? ms : Infinity;
 }
 function balance(a) {
   const r = quota.get(a.key);
@@ -107,11 +124,13 @@ function balance(a) {
   if (!pkgs?.length && !p?.hasUnlimited) return { text: "未取得" };
   if (p.hasUnlimited || pkgs.some((x) => x.is_unlimited))
     return { value: Infinity, text: "不限量" };
+  if (pkgs.some((x) => x.remain == null || x.remain === ""))
+    return { text: "未取得" };
   const value = pkgs.reduce((s, x) => s + Number(x.remain), 0);
   const expiry = Math.min(
     ...pkgs
       .filter((x) => x.remain > 0 && !x.trial)
-      .map((x) => Date.parse(String(x.deduction_end).replace(" ", "T")))
+      .map(expires)
       .filter((t) => t > Date.now()),
   );
   return Number.isFinite(value)
@@ -145,6 +164,13 @@ function render() {
   document
     .querySelector("[data-act=privacy]")
     .classList.toggle("selected", !!prefs.private);
+  $("nav").querySelector(".selected")?.setAttribute("aria-current", "page");
+  const privacy = document.querySelector("[data-act=privacy]");
+  privacy.setAttribute("aria-pressed", String(!!prefs.private));
+  privacy.innerHTML =
+    icon(prefs.private ? "eye-off" : "eye") +
+    (prefs.private ? "隐私已开启" : "隐私模式");
+  refreshCounts();
   $("heading").textContent = pages[page][0];
   const list = ["all", "stars", "alerts"].includes(page);
   $("bar").hidden = !list;
@@ -160,24 +186,62 @@ function render() {
     });
   }
 }
+function refreshCounts() {
+  for (const [key, n] of [
+    ["stars", accounts.filter((a) => settings(a).star).length],
+    ["alerts", accounts.filter(health).length],
+  ]) {
+    const el = $("nav").querySelector('[data-act="' + key + '"]');
+    if (el) {
+      el.querySelector("small")?.remove();
+      if (n) el.insertAdjacentHTML("beforeend", "<small>" + n + "</small>");
+    }
+  }
+}
 function renderList() {
+  refreshCounts();
   const cur = accounts.find((a) => a.key === current);
   $("current").innerHTML =
-    `<div class="activeRow">${icon("check")}<div class="grow">${cur ? "当前使用 · " + form(cur) : "本机登录"}<strong>${cur ? label(cur) : "未识别当前账户"}</strong></div>${cur ? `<div>可用余额<strong>${balance(cur).text}</strong></div>${btn("snapshot", "保存登录态", "shield-check")}` : btn("reload", "重新检测", "refresh-cw")}</div>`;
-  const query = $("search").value.trim().toLowerCase();
+    `<div class="activeRow">${icon("check")}<div class="grow">${cur ? "当前使用 · " + form(cur) : "本机登录"}<strong title="${cur ? label(cur) : ""}">${cur ? label(cur) : "未识别当前账户"}</strong></div>${cur ? `<div>可用余额<strong>${balance(cur).text}</strong></div>${btn("snapshot", "保存登录态", "shield-check")}` : btn("reload", "重新检测", "refresh-cw")}</div>`;
+  const query = normalizeText($("search").value.trim()),
+    terms = query.split(/\s+/);
+  const condition = $("condition").value,
+    filtering = !!(query || condition || $("kind").value);
+  $("reset").hidden = !filtering;
+  if (!initialized && !accounts.length) {
+    $("content").innerHTML =
+      empty(loading ? "读取账户中…" : "未能读取本机账户") +
+      (loading ? "" : btn("reload", "重试"));
+    return;
+  }
   const rows = accounts.filter((a) => {
-    const m = settings(a);
+    const m = settings(a),
+      q = balance(a);
+    if (
+      condition &&
+      !{
+        ready: a.has_snapshot,
+        missing: !a.has_snapshot,
+        login:
+          !a.has_snapshot ||
+          ["expired", "revoked", "no_login"].includes(states[a.key]?.state) ||
+          (a.token_exp_ms > 0 && a.token_exp_ms < Date.now()),
+        empty: q.value === 0,
+        soon: q.expiry < Date.now() + 259200000,
+      }[condition]
+    )
+      return false;
+    const haystack = normalizeText(
+      (prefs.private
+        ? [name(a)]
+        : [name(a), a.nickname, a.key, ...(m.tags || [])]
+      ).join(" "),
+    );
     return (
       (page !== "stars" || m.star) &&
       (page !== "alerts" || health(a)) &&
       (!$("kind").value || a.form === $("kind").value) &&
-      (prefs.private
-        ? [name(a)]
-        : [name(a), a.nickname, a.key, ...(m.tags || [])]
-      )
-        .join(" ")
-        .toLowerCase()
-        .includes(query)
+      terms.every((t) => haystack.includes(t))
     );
   });
   const score = (a) =>
@@ -185,6 +249,7 @@ function renderList() {
       default: +!!settings(a).star,
       recent: settings(a).last || 0,
       balance: balance(a).value ?? -Infinity,
+      low: -(balance(a).value ?? Infinity),
       expiry: -(balance(a).expiry || Infinity),
     })[$("order").value];
   rows.sort((a, b) =>
@@ -192,7 +257,14 @@ function renderList() {
       ? name(a).localeCompare(name(b), "zh")
       : score(b) - score(a),
   );
-  $("count").textContent = rows.length;
+  $("count").textContent = filtering
+    ? rows.length +
+      " / " +
+      accounts.filter(
+        (a) =>
+          page === "all" || (page === "alerts" ? health(a) : settings(a).star),
+      ).length
+    : rows.length;
   $("content").innerHTML =
     (page === "alerts"
       ? toolbar(
@@ -216,15 +288,15 @@ function renderList() {
               .filter(Boolean)
               .join(" · ");
             return `<div class="entry" data-id="${id}">${tool("star", "star", m.star ? "取消星标" : "设为星标", m.star ? "star" : "")}
- <button class="person" data-act="detail"><span class="av c${id % 5}">${esc(Array.from(name(a))[0])}</span><span class="clip"><b class="name">${label(a)}</b><small class="clip">${esc(sub)}</small></span></button>
+ <button class="person" data-act="detail"><span class="av c${id % 5}">${esc(Array.from(name(a))[0])}</span><span class="clip"><b class="name" title="${label(a)}">${label(a)}</b><small class="clip">${esc(sub)}</small></span></button>
  <span>${q.text}${Number.isFinite(q.expiry) ? "<small>" + date(q.expiry) + " 起到期</small>" : ""}</span>
- <span class="${h ? "bad" : "muted"}">${h || "已保存"}</span>
+ <span class="${h ? "bad" : "muted"}">${h ? icon("circle-alert") + h : "已保存"}</span>
  ${a.key === current ? '<b class="good">使用中</b>' : a.has_snapshot ? btn("switch", "切换", "arrow-right-left") : btn("add", "扫码")}
  ${tool("detail", "ellipsis", "账户详情")}</div>`;
           })
           .join("")
       : empty(
-          query || $("kind").value
+          filtering
             ? "没有匹配的账户"
             : page === "alerts"
               ? "暂无待处理事项"
@@ -236,7 +308,8 @@ function renderList() {
           ? btn("add", "添加账户", "plus", "primary")
           : ""));
 }
-let generation = 0;
+let generation = 0,
+  initialized = false;
 async function reload() {
   const id = ++generation;
   loading = true;
@@ -244,6 +317,8 @@ async function reload() {
   try {
     const data = await call("list_accounts");
     if (id !== generation) return;
+    if (!Array.isArray(data.accounts)) throw Error("list");
+    initialized = true;
     accounts = data.accounts;
     current = data.current_key || data.current_uid || "";
     quota.clear();
@@ -252,6 +327,7 @@ async function reload() {
     const result = await call("account_states").catch(() => ({}));
     if (id !== generation) return;
     states = result;
+    if (["all", "stars", "alerts"].includes(page)) renderList();
     if (accounts.some((a) => a.has_snapshot)) {
       const r = await call("quota_all");
       if (id !== generation) return;
@@ -297,6 +373,8 @@ function modal(title, body) {
 function dismiss() {
   stopQR();
   $("modal").close();
+  $("modal").replaceChildren();
+  pendingAction = null;
 }
 function detail(a) {
   selected = a;
@@ -306,13 +384,21 @@ function detail(a) {
   modal(
     label(a),
     pair(form(a), prefs.private ? "" : esc(mask(a.key))) +
+      (!prefs.private && m.alias && a.nickname
+        ? pair("原始名称", esc(a.nickname))
+        : "") +
+      (m.last ? pair("最近切换", stamp(m.last)) : "") +
       pair("余额", balance(a).text) +
       pair("登录快照", a.has_snapshot ? "已保存" : "未保存") +
       packages
         .filter((x) => x.remain > 0 || x.is_unlimited)
+        .sort((a, b) => expires(a) - expires(b))
         .map((x) =>
           pair(
-            esc(x.name || "积分包"),
+            entry(
+              esc(x.name || "积分包"),
+              Number.isFinite(expires(x)) ? date(expires(x)) + " 到期" : "",
+            ),
             x.is_unlimited ? "不限量" : num(x.remain),
           ),
         )
@@ -335,16 +421,48 @@ function detail(a) {
 }
 function confirmSwitch(a, unverified = false) {
   selected = a;
+  const from = accounts.find((x) => x.key === current),
+    same = from?.uid === a.uid;
   modal(
     unverified ? "写回路径尚未验证" : "切换到 " + label(a) + "？",
-    `<p>${unverified ? "当前客户端版本的写回路径未经验证，继续可能导致登录失效。" : "将备份当前账户并重启 WorkBuddy，请先保存正在进行的工作。"}</p><label class="flex"><input type="checkbox" id="follow" ${(unverified ? follow : read(toolKey).migrateSessions !== false) ? "checked" : ""} ${unverified ? "disabled" : ""}>将会话与自动化归属移至目标账户（国际版为复制）</label><div class="actions">${btn("close", "取消")}${btn(unverified ? "retry" : "go", unverified ? "仍要切换" : "确认切换", "", "primary")}</div>`,
+    `<div id="preview">正在核对会话数量…</div><p>${unverified ? "当前客户端版本的写回路径未经验证，继续可能导致登录失效。" : "将备份当前账户并重启 WorkBuddy，请先保存正在进行的工作。"}</p><label class="flex"><input type="checkbox" id="follow" ${!same && (unverified ? follow : read(toolKey).migrateSessions !== false) ? "checked" : ""} ${unverified || same ? "disabled" : ""}>将会话与自动化归属移至目标账户（国际版为复制）</label><div class="actions">${btn("close", "取消")}${btn(unverified ? "retry" : "go", unverified ? "仍要切换" : "确认切换", "", "primary")}</div>`,
   );
+  const box = $("preview");
+  const accountLine = (role, x, counts) =>
+    pair(
+      role,
+      x
+        ? entry(
+            label(x),
+            form(x) +
+              " · " +
+              (counts?.[x.uid]?.visible ?? (counts ? "0" : "未知")) +
+              " 条对话",
+          )
+        : "未登录",
+    );
+  call("switch_overview")
+    .then((r) => {
+      if (!box.isConnected) return;
+      box.innerHTML =
+        accountLine("来源", from, r.counts) +
+        accountLine("目标", a, r.counts) +
+        pair("客户端", r.running ? "运行中" : "未运行") +
+        (same
+          ? "<small>同一身份，不搬移会话。</small>"
+          : r.counts?.[a.uid]?.total
+            ? '<p class="bad">目标已有会话。启用搬移后，切回可能一并带回原有会话。</p>'
+            : "");
+    })
+    .catch(() => {
+      box.innerHTML = accountLine("来源", from) + accountLine("目标", a);
+    });
 }
 let follow;
 async function switchTo(a, allow) {
   follow = $("follow").checked;
   dismiss();
-  notice("正在切换，请等待 WorkBuddy 重启…");
+  notice("正在检查当前账户和目标快照…");
   const before = await call("list_accounts");
   if (
     (before.current_key || before.current_uid || "") !== current ||
@@ -361,6 +479,7 @@ async function switchTo(a, allow) {
   }
   let result;
   try {
+    notice("正在验证目标、备份并写入登录状态…");
     result = await call("switch_account", {
       uid: a.key,
       allowUnverifiedWrite: allow,
@@ -434,7 +553,45 @@ async function switchTo(a, allow) {
   await reload();
 }
 
-let trash = [];
+let trash = [],
+  backupRows = [];
+function backupName(uid, i) {
+  const a = accounts.find((a) => a.key === uid);
+  return a
+    ? name(a) + " · " + form(a)
+    : prefs.private
+      ? "历史账户 " + (i + 1)
+      : mask(uid);
+}
+function drawBackups() {
+  const keys = [...new Set(backupRows.map((x) => x.uid))],
+    k = value("backupWho");
+  const matches = backupRows.filter(
+    (x) =>
+      (k === "" || x.uid === keys[Number(k)]) &&
+      (!$("onlyAuth").checked || x.auth_included),
+  );
+  $("backupList").innerHTML = list(
+    matches,
+    (x) =>
+      pair(
+        entry(
+          esc(backupName(x.uid, keys.indexOf(x.uid))),
+          /^\d{10,13}$/.test(x.ts) ? stamp(+x.ts) : esc(x.ts),
+        ),
+        entry(
+          num(x.bytes / 1048576) + " MB",
+          num(x.file_count) +
+            " 个文件 · " +
+            (x.auth_included ? "含登录态" : "不含登录态"),
+        ),
+      ),
+    backupRows.length ? "没有符合条件的备份" : "暂无历史备份",
+  );
+}
+document.addEventListener("change", (e) => {
+  if (["backupWho", "onlyAuth"].includes(e.target.id)) drawBackups();
+});
 async function renderPanel(id) {
   const view = $("content");
   view.innerHTML = empty("读取中…");
@@ -442,8 +599,9 @@ async function renderPanel(id) {
     const r = await call("usage_stats", { days });
     if (id !== revision) return;
     const max = Math.max(1, ...r.daily.map((d) => d.tokens));
+    const peak = r.daily.find((d) => d.tokens === max);
     view.innerHTML =
-      '<div class="flex">' +
+      '<div class="toolbar">' +
       [7, 14, 30]
         .map((n) => btn("days" + n, n + " 天", "", days === n ? "primary" : ""))
         .join("") +
@@ -452,8 +610,8 @@ async function renderPanel(id) {
       "</div><div id=official></div>" +
       `<div class="metric">${num(r.totalTokens)} <small>Token · ${num(r.usageSessions)} 个有用量的会话</small></div>` +
       (r.totalTokens
-        ? `<div class="chart">${r.daily.map((d) => `<div style="height:${(100 * d.tokens) / max}%" title="${esc(d.date)} · ${num(d.tokens)}"></div>`).join("")}</div><div class="flex muted">${esc(r.daily[0]?.date)}<span class="grow"></span>${esc(r.daily.at(-1)?.date)}</div>`
-        : "") +
+        ? `<div class="toolbar muted">日均 ${num(r.totalTokens / days)} Token · 峰值 ${esc(peak?.date)} · ${num(max)} Token</div><div class="chart">${r.daily.map((d) => `<div tabindex="0" aria-label="${esc(d.date)} · ${num(d.tokens)}" style="height:${Math.max(1, (100 * d.tokens) / max)}%" title="${esc(d.date)} · ${num(d.tokens)}"></div>`).join("")}</div><div class="flex muted">${esc(r.daily[0]?.date)}<span class="grow"></span>${esc(r.daily.at(-1)?.date)}</div>${details("每日明细", r.daily.map((d) => pair(esc(d.date), num(d.tokens) + " Token")).join(""))}`
+        : empty("所选期间暂无用量")) +
       [
         ["模型", "byModel", "model"],
         ["账户", "byAccount", "name"],
@@ -488,22 +646,22 @@ async function renderPanel(id) {
         btn("hub:importVault", "导入账户"),
         btn("hub:storage", "存储空间"),
       ) +
-      "<h3>本机备份</h3>" +
-      (items
-        .map((x) => {
-          const a = accounts.find((a) => a.key === x.uid);
-          return pair(
-            (a ? label(a) : prefs.private ? "历史账户" : esc(mask(x.uid))) +
-              "<small>" +
-              esc(x.ts) +
-              "</small>",
-            num(x.file_count) +
-              " 个文件 · " +
-              (x.auth_included ? "含登录态" : "不含登录态"),
-          );
-        })
-        .join("") || empty("暂无历史备份")) +
-      "<h3>已移除账户</h3>" +
+      '<div class="subnav">' +
+      btn("backupHistory", "本机备份 · " + items.length, "", "chosen") +
+      btn("backupTrash", "回收站 · " + trash.length, "", "flat") +
+      "</div>" +
+      '<div id="historyPane">' +
+      toolbar(
+        choice("backupWho", [
+          ["", "所有账户"],
+          ...[...new Set(items.map((x) => x.uid))].map((uid, i) => [
+            String(i),
+            backupName(uid, i),
+          ]),
+        ]),
+        check("onlyAuth", "仅含登录态", false),
+      ) +
+      '<div id="backupList"></div></div><div id="trashPane" hidden>' +
       (trash
         .map((x, i) =>
           pair(
@@ -515,7 +673,10 @@ async function renderPanel(id) {
               : "无可还原快照",
           ),
         )
-        .join("") || empty("回收站为空"));
+        .join("") || empty("回收站为空")) +
+      "</div>";
+    backupRows = items;
+    drawBackups();
   } else await renderCenter(id);
 }
 function stopQR() {
@@ -579,6 +740,16 @@ async function qrLogin(cn) {
   }
 }
 async function action(k, a) {
+  if (k === "reset") {
+    $("kind").value = $("condition").value = $("search").value = "";
+    renderList();
+    $("search").focus();
+    return;
+  }
+  if (k === "quiet") {
+    notice();
+    return;
+  }
   if (k === "close") {
     pendingAction = null;
     dismiss();
@@ -601,12 +772,30 @@ async function action(k, a) {
         "外观",
         '<select id="theme"><option value="">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>',
       ) +
-        `<label class="flex"><input type="checkbox" id="migrate" ${read(toolKey).migrateSessions !== false ? "checked" : ""}>默认开启会话跟随</label><div class="actions">${btn("preferences", "保存", "", "primary")}</div>`,
+        `<label class="flex"><input type="checkbox" id="migrate" ${read(toolKey).migrateSessions !== false ? "checked" : ""}>默认跟随会话（搬移对话及自动化归属）</label><div class="actions">${btn("preferences", "保存", "", "primary")}</div>`,
     );
     $("theme").value = prefs.theme || "";
+    $("modal")
+      .querySelector(".actions")
+      .insertAdjacentHTML(
+        "beforebegin",
+        pair(
+          "列表密度",
+          choice(
+            "density",
+            [
+              ["normal", "标准"],
+              ["compact", "紧凑"],
+            ],
+            prefs.density || "normal",
+          ),
+        ) + pair("Account Hub", "0.12.0"),
+      );
     return;
   }
   if (k === "preferences") {
+    prefs.density = value("density");
+    document.body.dataset.density = prefs.density;
     prefs.theme = $("theme").value;
     save();
     theme();
@@ -639,6 +828,11 @@ async function action(k, a) {
   if (k === "star") {
     edit(a, { star: !settings(a).star });
     render();
+    (
+      document.querySelector(
+        '[data-id="' + accounts.indexOf(a) + '"] [data-act=star]',
+      ) || $("search")
+    ).focus();
     return;
   }
   if (k === "privacy") {
@@ -649,11 +843,33 @@ async function action(k, a) {
     render();
     return;
   }
+  if (["backupHistory", "backupTrash"].includes(k)) {
+    $("trashPane").hidden = k === "backupHistory";
+    $("historyPane").hidden = k === "backupTrash";
+    document
+      .querySelectorAll(".subnav button")
+      .forEach((b) => (b.className = b.dataset.act === k ? "chosen" : "flat"));
+    return;
+  }
+  if (k.startsWith("restore")) {
+    const x = trash[Number(k.slice(7))];
+    showConfirm(
+      "还原账户？",
+      prefs.private ? "还原所选账户及其快照。" : esc(x.nickname || mask(x.uid)),
+      async () => {
+        const r = await call("restore_account", { uid: x.uid });
+        notice(r.restored ? "账户已还原。" : "没有可恢复的快照。", !r.restored);
+        await reload();
+      },
+    );
+    return;
+  }
   if (k in pages) {
     centerTab = "";
     page = k;
     $("search").value = "";
     $("kind").value = "";
+    $("condition").value = "";
     notice();
     $("content").parentElement.scrollTop = 0;
     revision++;
@@ -663,6 +879,8 @@ async function action(k, a) {
   if (k.startsWith("hub:")) return centerAction(k.slice(4));
   if (k.startsWith("days")) {
     days = Number(k.slice(4));
+    prefs.days = days;
+    save();
     render();
     return;
   }
@@ -733,6 +951,7 @@ async function action(k, a) {
       page = "alerts";
       $("search").value = "";
       $("kind").value = "";
+      $("condition").value = "";
       await reload();
       for (const row of r.accounts)
         states[row.key] = { ...states[row.key], state: row.state };
@@ -748,13 +967,6 @@ async function action(k, a) {
       );
       render();
     }
-    if (k.startsWith("restore")) {
-      const r = await call("restore_account", {
-        uid: trash[Number(k.slice(7))].uid,
-      });
-      notice(r.restored ? "账户已还原。" : "没有可恢复的快照。", !r.restored);
-      await reload();
-    }
   } finally {
     busy = false;
   }
@@ -763,15 +975,22 @@ document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (!b || busy) return;
   const row = b.closest("[data-id]");
-  action(
+  const task = action(
     b.dataset.act,
     row ? accounts[Number(row.dataset.id)] : selected,
   ).catch(() => {
     dismiss();
     notice("操作未能确认完成，请重新加载并检查状态。", true);
   });
+  document.body.classList.toggle("working", busy);
+  task.finally(() => document.body.classList.toggle("working", busy));
 });
-$("modal").addEventListener("cancel", stopQR);
+$("modal").addEventListener("cancel", (e) => {
+  e.preventDefault();
+  dismiss();
+});
+$("condition").onchange = renderList;
+document.body.dataset.density = prefs.density || "normal";
 $("search").oninput = renderList;
 $("kind").onchange = renderList;
 $("order").value = prefs.order || "default";
@@ -784,16 +1003,18 @@ document.addEventListener("keydown", (e) => {
   if (
     (e.metaKey || e.ctrlKey) &&
     e.key.toLowerCase() === "f" &&
-    !$("bar").hidden &&
+    (!$("bar").hidden || $("findSession")) &&
     !$("modal").open
   ) {
     e.preventDefault();
-    $("search").focus();
-    $("search").select();
+    const input = $("findSession") || $("search");
+    input.focus();
+    input.select();
   }
 });
 document
   .querySelectorAll("[data-icon]")
   .forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
+loading = true;
 render();
 reload();

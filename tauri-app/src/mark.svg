@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+<linearGradient id="jade" x2=".78" y2="1"><stop stop-color="#13bc9e"/><stop offset=".5" stop-color="#008878"/><stop offset="1" stop-color="#034d51"/></linearGradient>
+<linearGradient id="porcelain" x2="0" y2="1"><stop stop-color="#ffffff"/><stop offset="1" stop-color="#d6fff6"/></linearGradient>
+<linearGradient id="mint" x2=".3" y2="1"><stop stop-color="#c6ffae"/><stop offset="1" stop-color="#5cdcb3"/></linearGradient>
+</defs>
+<rect x="53" y="59" width="918" height="918" rx="221" fill="#003932"/>
+<rect x="53" y="47" width="918" height="918" rx="221" fill="url(#jade)"/>
+<rect x="62" y="56" width="900" height="900" rx="212" fill="none" stroke="#fff" stroke-opacity=".15" stroke-width="10"/>
+<g transform="rotate(-14 456 467)">
+<rect x="206" y="220" width="524" height="448" rx="99" fill="url(#mint)"/>
+</g>
+<g transform="rotate(9 550 554)">
+<rect x="247" y="324" width="596" height="466" rx="102" fill="#003931" opacity=".28"/>
+<rect x="247" y="300" width="596" height="466" rx="102" fill="url(#porcelain)"/>
+<g fill="#027669"><circle cx="439" cy="476" r="77"/><path d="M313 652a126 92 0 0 1 252 0q0 23-23 23H336q-23 0-23-23"/></g>
+<path d="M618 473h137l-50-49m50 162H618l50 49" stroke="#088373" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="40"/>
+</g></svg>

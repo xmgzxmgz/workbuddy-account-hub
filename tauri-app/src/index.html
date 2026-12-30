@@ -10,8 +10,9 @@
     <div class="drag" data-tauri-drag-region></div>
     <aside>
       <div class="brand">
-        <i data-icon="panels-top-left"></i
-        ><strong>Account Hub<small>WorkBuddy</small></strong>
+        <img src="mark.svg" width="41" height="41" alt="" /><strong
+          >Account Hub<small>WorkBuddy</small></strong
+        >
       </div>
       <nav id="nav"></nav>
       <div class="foot">
@@ -49,13 +50,31 @@
           <option value="personal">个人版</option>
           <option value="enterprise">企业版</option>
         </select>
+        <select id="condition" aria-label="账户状态">
+          <option value="">全部状态</option>
+          <option value="ready">已保存快照</option>
+          <option value="missing">未保存快照</option>
+          <option value="login">需登录</option>
+          <option value="empty">余额为零</option>
+          <option value="soon">三天内到期</option>
+        </select>
         <select id="order" aria-label="排序">
           <option value="default">星标优先</option>
           <option value="recent">最近切换</option>
           <option value="balance">余额从高到低</option>
+          <option value="low">余额从低到高</option>
           <option value="expiry">优先到期</option>
           <option value="name">名称排序</option>
         </select>
+        <button
+          data-act="reset"
+          id="reset"
+          title="重置筛选"
+          aria-label="重置筛选"
+          hidden
+        >
+          <i data-icon="rotate-ccw"></i>
+        </button>
       </div>
       <section id="content">正在读取本机账户…</section>
     </main>

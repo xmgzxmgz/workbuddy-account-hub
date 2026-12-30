@@ -11,6 +11,137 @@
   --gold: #df9416;
   --button: #087764;
 }
+.brand img {
+  flex: none;
+}
+nav small {
+  margin: 0 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+nav [data-act="alerts"] small {
+  color: var(--warn);
+}
+aside button {
+  gap: 9px;
+}
+.activeRow .grow {
+  min-width: 115px;
+  max-width: 100%;
+}
+.activeRow strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.entry .bad {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.entry .bad svg {
+  width: 14px;
+  height: 14px;
+}
+#bar {
+  flex-wrap: wrap;
+}
+#bar .search {
+  flex: 1;
+  min-width: 160px;
+}
+#status:not(:empty) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+#status button {
+  margin-left: auto;
+  min-height: 24px;
+  padding: 2px;
+}
+#preview .pair {
+  padding: 10px 0;
+}
+#preview .pair span:last-child {
+  text-align: right;
+  max-width: 70%;
+}
+#preview p.bad {
+  color: var(--warn);
+}
+.chart [tabindex]:focus {
+  outline: 2px solid var(--text);
+  position: relative;
+}
+.chart [tabindex]:focus::before {
+  content: attr(aria-label);
+  position: absolute;
+  background: var(--text);
+  color: var(--bg);
+  padding: 4px 8px;
+  white-space: nowrap;
+  bottom: 100%;
+  border-radius: 4px;
+  z-index: 1;
+}
+.chart [tabindex]:nth-last-child(-n + 4):focus::before {
+  right: 0;
+}
+body[data-density="compact"] .entry:not(.head) {
+  padding-block: 5px;
+}
+body[data-density="compact"] #pane > .pair {
+  padding-block: 8px;
+}
+body.working,
+body.working button {
+  cursor: progress;
+}
+@media (max-width: 1100px) {
+  aside button {
+    padding-inline: 8px;
+  }
+  .brand img {
+    width: 33px;
+    height: 33px;
+  }
+}
+@media (max-width: 850px) {
+  .entry > .bad:nth-child(4) {
+    display: none;
+  }
+  #bar .search {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 600px) {
+  #bar {
+    gap: 6px;
+  }
+  #bar select {
+    padding-inline: 4px;
+    font-size: 12px;
+    flex: 1;
+  }
+  .activeRow .grow {
+    max-width: 100%;
+  }
+}
+@media (min-width: 851px) and (max-height: 780px) {
+  aside .brand {
+    padding-bottom: 18px;
+  }
+  aside .foot {
+    padding-top: 10px;
+  }
+  aside button {
+    padding-block: 7px;
+  }
+  aside hr {
+    margin-block: 10px;
+  }
+}
 .toolbar,
 .subnav {
   display: flex;

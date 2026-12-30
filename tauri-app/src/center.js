@@ -11,7 +11,11 @@ const panes = {
     copy: "复制会话",
     memory: "AI 记忆",
   },
-  models: { custom: "自定义模型", catalog: "官方模型", gateway: "本机网关" },
+  models: {
+    custom: "自定义模型",
+    catalog: "内置参考模型",
+    gateway: "本机网关",
+  },
   maintenance: {
     health: "登录与续期",
     notices: "通知与守护",
@@ -168,7 +172,10 @@ async function renderCenter(id) {
   centerData = data;
   try {
     const body = await centerBody(tab, data);
-    if (id === revision) el.innerHTML = body;
+    if (id === revision) {
+      el.innerHTML = body;
+      if (tab === "history" && data.rows) sessionRows();
+    }
   } catch {
     if (id === revision)
       el.innerHTML =
@@ -189,23 +196,20 @@ async function centerBody(tab, d) {
       toolbar(
         chooser("historyAccount", a.key),
         '<input type="search" id="findSession" placeholder="筛选标题或模型">',
+        choice("sessionModel", [
+          ["", "全部模型"],
+          ...[...new Set(d.rows.map((x) => x.model).filter(Boolean))].map(
+            (v) => [v, v],
+          ),
+        ]),
+        choice("sessionOrder", [
+          ["recent", "最近活动"],
+          ["tokens", "Token 从高到低"],
+        ]),
         ...(prefs.private
           ? []
           : [command("csv", "导出列表"), command("json", "完整清单")]),
-      ) +
-      section(
-        "最近对话 · " + d.rows.length,
-        list(d.rows, (x, i) =>
-          pair(
-            entry(
-              prefs.private ? "对话 " + (i + 1) : esc(x.title || "未命名"),
-              esc(x.model || "") +
-                (x.last_activity_at ? " · " + stamp(x.last_activity_at) : ""),
-            ),
-            num(x.used || 0) + " Token",
-          ),
-        ),
-      )
+      ) + '<div id="sessionRows"></div>'
     );
   }
   if (tab === "links") {
@@ -557,11 +561,17 @@ async function centerBody(tab, d) {
   }
   if (tab === "events") {
     const r = await call("read_events", { limit: 80 });
-    return list(r.events, (x) =>
-      pair(
-        entry(esc(x.op), stamp(x.ts)),
-        x.ok ? "完成" : "未成功" + (x.http ? " · HTTP " + Number(x.http) : ""),
-      ),
+    d.events = r.events;
+    return (
+      check("onlyFailed", "仅失败记录", false) +
+      list(r.events, (x) =>
+        pair(
+          entry(esc(x.op), stamp(x.ts)),
+          x.ok
+            ? "完成"
+            : "未成功" + (x.http ? " · HTTP " + Number(x.http) : ""),
+        ),
+      )
     );
   }
 }
@@ -605,6 +615,11 @@ async function centerAction(key) {
     notice("隐私模式下已隐藏模型配置。");
     return;
   }
+  if (op === "resetSession") {
+    $("findSession").value = $("sessionModel").value = "";
+    sessionRows();
+    return;
+  }
   if (op === "new" || op === "edit") {
     modelEditor(d.models[i]);
     return;
@@ -617,6 +632,8 @@ async function centerAction(key) {
         ? '<label>账户库文件<input type="file" id="file" accept=".json"></label>'
         : "") +
         field("pass", "加密口令", "", "password") +
+        (importing ? "" : field("repeatPass", "再次输入口令", "", "password")) +
+        '<p id="vaultError" class="bad"></p>' +
         toolbar(
           primary(
             importing ? "importNow" : "exportNow",
@@ -627,6 +644,7 @@ async function centerAction(key) {
     return;
   }
   const doIt = async (fn) => {
+    $("dialogError")?.remove();
     busy = true;
     try {
       await fn();
@@ -809,7 +827,7 @@ async function centerAction(key) {
         "sessions.csv",
         csv([
           ["标题", "模型", "Token", "积分"],
-          ...d.rows.map((x) => [x.title, x.model, x.used, x.credits]),
+          ...d.filtered.map((x) => [x.title, x.model, x.used, x.credits]),
         ]),
       );
     if (op === "json" && !prefs.private)
@@ -876,7 +894,16 @@ async function centerAction(key) {
         supportsImages: $("image").checked,
         supportsReasoning: $("reason").checked,
       };
+      let url;
+      try {
+        url = new URL(model.url);
+      } catch {}
       if (
+        !url ||
+        url.username ||
+        url.password ||
+        !Number.isSafeInteger(model.contextWindow) ||
+        !Number.isSafeInteger(model.maxTokens) ||
         !model.id ||
         !/^https?:\/\//.test(model.url) ||
         model.contextWindow < 1 ||
@@ -1085,14 +1112,24 @@ async function centerAction(key) {
     }
     if (op === "importNow" || op === "exportNow") {
       const pass = $("pass").value;
-      if (pass.length < 4) throw new Error("pass");
+      if (pass.length < 4) {
+        $("vaultError").textContent = "口令至少需要 4 个字符。";
+        return;
+      }
+      if (op === "exportNow" && pass !== $("repeatPass").value) {
+        $("vaultError").textContent = "两次输入的口令不一致。";
+        return;
+      }
       if (op === "exportNow") {
         const r = await call("export_vault", { pass });
         dismiss();
         return saveFile("account-hub.json", r.blob);
       }
       const file = $("file").files[0];
-      if (!file) throw new Error("file");
+      if (!file) {
+        $("vaultError").textContent = "请选择账户库文件。";
+        return;
+      }
       const r = await call("import_vault", { pass, blob: await file.text() });
       dismiss();
       notice("已导入 " + r.imported + " 个，跳过 " + r.skipped + " 个。");
@@ -1106,14 +1143,55 @@ document.addEventListener("change", (e) => {
     render();
   }
 });
+function sessionRows() {
+  const d = centerData,
+    query = normalizeText(value("findSession")),
+    model = value("sessionModel");
+  const display = (x) =>
+    prefs.private ? "对话 " + (d.rows.indexOf(x) + 1) : x.title || "未命名";
+  d.filtered = d.rows.filter(
+    (x) =>
+      (!model || x.model === model) &&
+      normalizeText(display(x) + " " + (x.model || "")).includes(query),
+  );
+  if (value("sessionOrder") === "tokens")
+    d.filtered.sort((a, b) => b.used - a.used);
+  $("sessionRows").innerHTML = section(
+    "最近对话 · " + d.filtered.length + " / " + d.rows.length,
+    list(
+      d.filtered,
+      (x) =>
+        pair(
+          entry(
+            esc(display(x)),
+            esc(x.model || "") +
+              (x.last_activity_at ? " · " + stamp(x.last_activity_at) : ""),
+          ),
+          num(x.used || 0) + " Token",
+        ),
+      query || model ? "没有符合条件的对话" : "暂无对话",
+    ) +
+      (!d.filtered.length && (query || model)
+        ? command("resetSession", "清除筛选")
+        : ""),
+  );
+}
 document.addEventListener("input", (e) => {
-  if (e.target.id === "findSession")
-    document
-      .querySelectorAll("#pane .pair")
-      .forEach(
-        (el) =>
-          (el.hidden = !el.textContent
-            .toLowerCase()
-            .includes(e.target.value.toLowerCase())),
+  if (e.target.id === "findSession") sessionRows();
+});
+document.addEventListener("change", (e) => {
+  if (["sessionModel", "sessionOrder"].includes(e.target.id)) sessionRows();
+  if (e.target.id === "onlyFailed") {
+    let shown = 0;
+    document.querySelectorAll("#pane .pair").forEach((el, i) => {
+      el.hidden = e.target.checked && centerData.events[i].ok;
+      if (!el.hidden) shown++;
+    });
+    $("noFailures")?.remove();
+    if (!shown && centerData.events.length)
+      $("pane").insertAdjacentHTML(
+        "beforeend",
+        '<div id="noFailures" class="empty">没有失败记录</div>',
       );
+  }
 });

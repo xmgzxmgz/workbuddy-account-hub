@@ -136,6 +136,22 @@ try {
                 byModel: [],
               };
             case "list_backups":
+              return [
+                {
+                  uid: "user0000",
+                  bytes: 1234567,
+                  file_count: 4,
+                  auth_included: true,
+                  ts: "1798672212345",
+                },
+                {
+                  uid: "user0002",
+                  bytes: 789,
+                  file_count: 1,
+                  auth_included: false,
+                  ts: "1798672345000",
+                },
+              ];
             case "list_ignored_accounts":
               return [];
             case "oauth_login_start":
@@ -170,7 +186,44 @@ try {
   assert.match(await row(1).innerText(), /324 信用/);
   assert.doesNotMatch(await row(1).innerText(), /999/);
   await row(1).locator("[data-act=star]").click();
+  await p.mouse.move(2, 2);
   if (process.env.HUB_SHOT) await p.screenshot({ path: process.env.HUB_SHOT });
+  await p.fill("#search", "ＡＬＥＸ chen");
+  assert.equal(await p.locator("[data-id]").count(), 1);
+  await click("reset");
+  for (const [v, n] of [
+    ["ready", 5],
+    ["missing", 1],
+    ["login", 2],
+    ["empty", 1],
+    ["soon", 0],
+  ]) {
+    await p.selectOption("#condition", v);
+    assert.equal(await p.locator("[data-id]").count(), n, v);
+  }
+  await click("reset");
+  await p.selectOption("#order", "low");
+  assert.equal(
+    await p.locator("[data-id]").last().getAttribute("data-id"),
+    "4",
+  );
+  await p.selectOption("#order", "default");
+  await click("settings");
+  await p.selectOption("#density", "compact");
+  await p.selectOption("#theme", "dark");
+  await click("preferences");
+  assert.equal(await p.getAttribute("body", "data-density"), "compact");
+  if (process.env.HUB_SHOT)
+    await p.screenshot({ path: process.env.HUB_SHOT + ".dark.png" });
+  await click("settings");
+  await p.selectOption("#density", "normal");
+  await p.selectOption("#theme", "light");
+  await click("preferences");
+  await p.evaluate(() => {
+    window.longTest = accounts[0].nickname;
+    accounts[0].nickname = "VeryLongAccountName".repeat(15);
+    render();
+  });
   for (const width of [980, 390, 1360]) {
     await p.setViewportSize({ width, height: 700 });
     assert(
@@ -183,6 +236,10 @@ try {
       "overflow " + width,
     );
   }
+  await p.evaluate(() => {
+    accounts[0].nickname = window.longTest;
+    render();
+  });
   await click("stars");
   assert.equal(await p.locator("[data-id]").count(), 1);
   await click("detail");
@@ -200,7 +257,23 @@ try {
   await click("usage");
   await p.getByText("600", { exact: false }).first().waitFor();
   await click("backup");
+  await p.waitForSelector("#onlyAuth");
+  await p.check("#onlyAuth");
+  assert.equal(await p.locator("#backupList .pair").count(), 1);
+  await click("backupTrash");
   await p.getByText("回收站为空").waitFor();
+  await click("hub:exportVault");
+  await p.fill("#pass", "test");
+  await p.fill("#repeatPass", "miss");
+  await click("hub:exportNow");
+  await p.getByText(/口令不一致/).waitFor();
+  await p.keyboard.press("Escape");
+  assert.equal(await p.locator("#pass").count(), 0);
+  await click("hub:importVault");
+  await p.fill("#pass", "test");
+  await click("hub:importNow");
+  await p.getByText("请选择账户库文件。").waitFor();
+  await click("close");
   await click("all");
   await click("add");
   await p.waitForSelector("#qr svg");
@@ -214,6 +287,8 @@ try {
   );
   const start = async (i) => {
     await row(i).locator("[data-act=switch]").click();
+    await p.waitForSelector("#preview .pair");
+    if (i === 1) assert(await p.isDisabled("#follow"));
     await click("go");
   };
   await start(1);
@@ -228,12 +303,20 @@ try {
     [false, true].map((allowUnverifiedWrite) => ({
       uid: "user0000@1234",
       allowUnverifiedWrite,
-      migrateSessions: true,
+      migrateSessions: false,
     })),
   );
   await p.evaluate(() => (window.rejectSwitch = true));
   await start(2);
   await p.getByText(/登录已失效/).waitFor();
+  assert.equal(
+    await p.evaluate(
+      () =>
+        calls.filter((c) => c.cmd === "switch_account").at(-1).args
+          .migrateSessions,
+    ),
+    true,
+  );
   await p.evaluate(() => {
     window.rejectSwitch = false;
     window.mismatch = true;
